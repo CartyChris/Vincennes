@@ -7,6 +7,7 @@
   // 500 messages in all. Separate shares, so that a chatty page cannot crowd out its own errors.
   const SHARE = { real: 200, console: 150, log: 100, dialog: 50 };
   const MAX_DIALOGS = 1000;
+  const MAX_PRINTED = 1000; // console lines handed on to the browser; a flood of them can crash WebKit
 
   const { apply, defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
   const uncurry = (f) => (self, ...args) => apply(f, self, args);
@@ -95,16 +96,18 @@
     for (; at < args.length && out.length < MAX_TEXT; at++) out += (at ? " " : "") + text(args[at]);
     return out;
   };
+  let printed = 0;
   const wrapConsole = (method, share, level) => {
     const native = console[method];
     let replaced = null;
     let inside = false;
+    const print = (self, args) => (printed++ < MAX_PRINTED ? apply(native, self, args) : undefined);
     const wrapped = (...args) => {
       // A replacement often calls the function it replaced, which is this one.
-      if (inside) { try { apply(native, console, args); } catch { /* ignored */ } return; }
+      if (inside) { try { print(console, args); } catch { /* ignored */ } return; }
       record(share, level, () => ({ message: line(args) }));
       inside = true;
-      try { return apply(replaced ?? native, console, args); } finally { inside = false; }
+      try { return replaced ? apply(replaced, console, args) : print(console, args); } finally { inside = false; }
     };
     // Assigning console.error replaces what the page sees printed, not what is recorded.
     defineProperty(console, method, {
@@ -118,7 +121,11 @@
   for (const method of ["log", "info", "debug"]) wrapConsole(method, "log", "console.log");
 
   // errors, failed files, blocked requests -------------------------------------------------------
-  const onError = (event) => record("real", event.message === undefined ? "resource" : "error", () => {
+  let dialogs = 0;
+  let tooMany = null; // the error that ends a dialog loop
+  // It is recorded where it is thrown: WebKit hides the text of errors thrown by an injected script.
+  const recorded = (event) => tooMany && (event.error === tooMany || (dialogs > MAX_DIALOGS && event.message === "Script error."));
+  const onError = (event) => recorded(event) || record("real", event.message === undefined ? "resource" : "error", () => {
     const target = targetOf(event);
     if (event.message === undefined) {
       const tag = tagOf(target);
@@ -180,12 +187,17 @@
     const owner = ownerOf(target, key);
     if (owner) defineProperty(owner, key, { value, writable: true, configurable: true, enumerable: true });
   };
-  let dialogs = 0;
   const dialog = (name, answer) => (...args) => {
     record("dialog", "dialog", () => ({ message: `${name}: ${args.length ? text(args[0]) : ""}` }));
     // The one deliberate throw: nothing else ends `while (true) alert()`. Counted per turn.
     if (dialogs++ === 0) later(() => { dialogs = 0; }, 0);
-    if (dialogs > MAX_DIALOGS) throw new Err("This page keeps opening dialogs.");
+    if (dialogs > MAX_DIALOGS) {
+      if (!tooMany) {
+        tooMany = new Err("This page keeps opening dialogs.");
+        record("real", "error", () => ({ message: text(tooMany) }));
+      }
+      throw tooMany;
+    }
     return answer(args);
   };
   replace(root, "alert", dialog("alert", () => undefined));

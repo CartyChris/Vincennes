@@ -16,12 +16,12 @@ export const collector = read("../collector.js");
 export const tester = read("../tester.js");
 
 /** Serves `pages[name]` at `/name/` and extra files by path. Returns the origin and a stop function. */
-export const serve = async (pages, files = {}) => {
+export const serve = async (pages, files = {}, policy = CSP) => {
   const server = createServer((request, response) => {
     const path = new URL(request.url, "http://x").pathname;
-    const send = (status, type, body) => { response.writeHead(status, { "content-type": type, "content-security-policy": CSP }); response.end(body); };
+    const send = (status, type, body) => { response.writeHead(status, { "content-type": type, "content-security-policy": policy }); response.end(body); };
     const name = /^\/(\w+)\/$/.exec(path)?.[1];
-    if (name && pages[name]) return send(200, "text/html", pages[name].replace(/<head[^>]*>|$/, `$&<meta http-equiv="Content-Security-Policy" content="${CSP}">`));
+    if (name && pages[name]) return send(200, "text/html", pages[name].replace(/<head[^>]*>|$/, `$&<meta http-equiv="Content-Security-Policy" content="${policy}">`));
     const vendored = /^\/__vincennes\/([\w-]+\.js)$/.exec(path)?.[1];
     if (VENDORED.includes(vendored) && existsSync(new URL(`../vendor/${vendored}`, import.meta.url))) return send(200, "text/javascript", read(`../vendor/${vendored}`));
     if (files[path]) return send(200, "text/javascript", files[path]);
