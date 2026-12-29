@@ -1,0 +1,16 @@
+[package]
+name = "vincennes-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "vincennes_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+vincennes-core = { path = "../vincennes-core" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
