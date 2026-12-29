@@ -1,0 +1,32 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    name: Core (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --all --check
+        working-directory: core
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: core
+      - run: cargo test --workspace --locked
+        working-directory: core
+  lab:
+    name: Artifact Lab in WebKit and Chromium
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: npm ci --ignore-scripts && npm test && npx playwright install webkit chromium && npm run test:browser
+        working-directory: lab/tests
