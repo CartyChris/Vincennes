@@ -17,6 +17,8 @@ Unofficial macOS studio around Venice AI. Three things in one window:
 | Blood | Real: Anomaly's systems language, announced December 2026. Its own material calls it early pre-alpha, says syntax will break regularly and that the ownership checker still accepts some unsafe programs. Its UI package has no web view. | Not used. Revisit after 1.0. The C interface leaves room to swap a module. |
 | Sign-in | Embedded web views cannot use passkeys for other sites without an Apple-granted entitlement. Google may refuse embedded views. | The app identifies itself honestly and never fakes a Safari user agent. Email sign-in happens on Venice's page. INSTALL.md says what to do when Google refuses. |
 
+**An open question in the terms.** Read in full on Dec 29, 2026, section 12(d) bars access to the web interface through "any engine, software, tool" except Venice's own, and names no exception even for ordinary browsers. Read literally, it could cover any app that shows the site, this one included. It doesn't mention embedded browsers. Vincennes keeps to its plain purpose, one person using the site themselves, but only Venice can settle the wording. Section 7.1 also limits use to personal, non-commercial use.
+
 ## Safety properties, each with a test
 
 TESTING.md names the tests.
