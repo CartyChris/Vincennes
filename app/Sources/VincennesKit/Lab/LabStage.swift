@@ -287,7 +287,10 @@ enum LabTester {
             Task { @MainActor in
                 do {
                     if let problem = try await work.value { settle(.failure(problem)) } else { settle(.success) }
-                } catch { settle(.failure("The page stopped answering while it was being tested.")) }
+                } catch {
+                    let reason = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                    settle(.failure("The page stopped answering while it was being tested." + (reason.map { " (\($0.prefix(200)))" } ?? "")))
+                }
             }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
