@@ -45,5 +45,7 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
           cd out && shasum -a 256 -c Vincennes.zip.sha256
-          gh release create "$GITHUB_REF_NAME" Vincennes.zip Vincennes.zip.sha256 --prerelease --title "Vincennes ${GITHUB_REF_NAME#v}" \
+          # The tag may come from a release drafted on GitHub's site, which then only needs the files.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "Vincennes ${GITHUB_REF_NAME#v}" \
             --notes "An unofficial Mac studio for Venice AI. For macOS 14 or later, on Apple silicon and Intel. Not signed with an Apple certificate, so read [how to install it](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/INSTALL.md) first. Not made, endorsed or supported by Venice.ai."
+          gh release upload "$GITHUB_REF_NAME" Vincennes.zip Vincennes.zip.sha256 --clobber

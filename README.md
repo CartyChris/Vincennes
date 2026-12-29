@@ -26,7 +26,7 @@ API spending stops at $5 a day and $1 a run unless you change it in Settings. Th
 
 ## Get it
 
-Download `Vincennes.zip` from the [Releases page](https://github.com/CartyChris/Vincennes/releases) and follow [docs/INSTALL.md](docs/INSTALL.md). It needs macOS 14 or later, on Apple silicon or Intel.
+Download [Vincennes.zip](https://raw.githubusercontent.com/CartyChris/Vincennes/download/Vincennes.zip), the newest build that passed every check, and follow [docs/INSTALL.md](docs/INSTALL.md). It needs macOS 14 or later, on Apple silicon or Intel.
 
 The app is not signed with a paid Apple certificate, so macOS warns you the first time you open it. The install page explains what to do.
 

@@ -80,11 +80,11 @@ jobs:
           if-no-files-found: warn
   screenshots:
     name: Screenshots
-    needs: bundle
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [bundle, mac, core, lab]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # The only job that may write. It runs none of this repo's code: it moves pictures to their own branch.
+    # The only job that may write. It runs none of this repo's code: it moves the pictures and the tested app to branches of their own.
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -94,3 +94,6 @@ jobs:
           mkdir pics && cp out/shots/*.png out/tour.* pics/ && cd pics
           git init -q -b screenshots && git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Practice mode screenshots of $GITHUB_SHA"
           git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" screenshots
+          cd .. && mkdir app && cp out/Vincennes.zip out/Vincennes.zip.sha256 app/ && cd app && shasum -a 256 -c Vincennes.zip.sha256
+          git init -q -b download && git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "App built from $GITHUB_SHA"
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" download

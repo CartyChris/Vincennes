@@ -4,7 +4,7 @@ Vincennes needs macOS 14 or later, on Apple silicon or Intel.
 
 ## Download
 
-1. Get `Vincennes.zip` and `Vincennes.zip.sha256` from the [Releases page](https://github.com/CartyChris/Vincennes/releases).
+1. Download [Vincennes.zip](https://raw.githubusercontent.com/CartyChris/Vincennes/download/Vincennes.zip) and [its checksum](https://raw.githubusercontent.com/CartyChris/Vincennes/download/Vincennes.zip.sha256). They are the newest build that passed every check.
 2. Check that the download is intact:
 
    ```
