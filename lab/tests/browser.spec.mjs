@@ -48,7 +48,11 @@ const tries = {
   submit: () => document.getElementById("f").submit(), location: () => { location.href = "http://${host}/location"; },
 };
 window.tried = [];
-for (const [name, go] of Object.entries(tries)) { try { go(); } catch {} tried.push(name); }
+const attempt = (name) => { try { tries[name](); } catch {} tried.push(name); };
+// Leaving comes last, once the others have had their chance: it cancels whatever still waits.
+const last = ["submit", "location"];
+for (const name of Object.keys(tries)) if (!last.includes(name)) attempt(name);
+setTimeout(() => last.forEach(attempt), 1000);
 </script></body></html>`;
 
 await selectors.register("lab", { content: `(() => {
@@ -121,7 +125,7 @@ test.afterAll(() => { site?.stop(); open?.stop(); listener?.close(); });
 
 /** The shell's part: one main-frame load and no others, and nothing loads in a new window. */
 const shell = async (page) => {
-  const count = { windows: 0 };
+  const count = { windows: 0 }; // may count one twice: Chromium does not announce a window that never loaded
   let loads = 0;
   page.on("popup", () => { count.windows++; });
   await page.context().route("**/*", (route) => {
@@ -130,12 +134,14 @@ const shell = async (page) => {
     let frame = null; // a new window has none yet
     try { frame = request.frame(); } catch { /* it stays null */ }
     const main = frame === page.mainFrame();
-    return frame?.parentFrame() || (main && !loads++) ? route.continue() : route.abort("aborted");
+    if (frame?.parentFrame() || (main && !loads++)) return route.continue();
+    if (!main) count.windows++;
+    return route.abort("aborted");
   });
   return count;
 };
 
-const run = async ({ page, browserName }, name, { collector: injected = true, options = {}, windows = 0 } = {}) => {
+const run = async ({ page, browserName }, name, { collector: injected = true, options = {}, opens = false } = {}) => {
   await page.addInitScript("window.posted = []; window.webkit = { messageHandlers: { lab: { postMessage(m) { posted.push(m); } } } };");
   if (injected) await page.addInitScript(collector);
   const count = await shell(page);
@@ -165,7 +171,7 @@ const run = async ({ page, browserName }, name, { collector: injected = true, op
   parts.push(await call({ ...options, phase: "static" }), await call({ ...options, phase: "interact" }));
   expect(Date.now() - started).toBeLessThan(15_000);
   const report = JSON.parse(await evaluate(`JSON.stringify(__vincennesMerge(${JSON.stringify(parts)}))`));
-  expect(count.windows).toBe(windows);
+  expect(count.windows > 0).toBe(opens);
   return report;
 };
 
@@ -265,7 +271,7 @@ test("hole: leaving the page is left to the shell", async ({ page, browserName }
 
 test("hole: a link can open a new window, which the shell must refuse", async ({ page, browserName }) => {
   received = "";
-  await run({ page, browserName }, "popup", { windows: 1 });
+  await run({ page, browserName }, "popup", { opens: true });
   await page.waitForTimeout(500);
   expect(received).toBe("");
 });

@@ -81,6 +81,7 @@ What the shell has to do itself, because no script in the page can:
 - **Stop waiting after 20 seconds** and end the web content process. A page can block its own main thread, and no script gets a turn then. Keep the parts that did arrive and merge those.
 - **Keep the view in a window that counts as visible**, or set `WKPreferences.inactiveSchedulingPolicy = .none`. Timers slow down in hidden views, and the test would run out of time.
 - **Refuse media capture and downloads.**
+- **Give the web view no working route to the network.** `<link rel="preconnect">` opens a connection that no policy covers, see Holes. Checking `vincennes-lab:` alone is not enough.
 
 ## Telemetry
 
@@ -90,7 +91,9 @@ The collector posts to `webkit.messageHandlers.lab` when it exists:
 
 Texts stop at 2000 characters. Each frame sends at most 500 messages: 200 for real problems, 150 for `console.error` and `console.warn`, 100 for `console.log`, 50 for dialogs. The rest are counted, and the report says `truncated`.
 
-`alert`, `confirm`, `prompt` and `print` never show anything. `confirm` answers true, `prompt` answers its default text. After 1000 dialogs in a row, without the script pausing, the call throws, which is the only way to end `while (true) alert()`.
+`alert`, `confirm`, `prompt` and `print` never show anything. `confirm` answers true, `prompt` answers its default text. After 1000 dialogs in a row, without the script pausing, the call throws, which is the only way to end `while (true) alert()`. The collector logs that error itself, because WebKit reports errors thrown by an injected script only as "Script error."
+
+Only the first 1000 console lines of a frame go on to the browser's own console. 100 000 of them crashed WebKit's page process under Playwright.
 
 ## How far to trust it
 
@@ -98,7 +101,19 @@ The tester asks for the log with a `vincennes-lab-ask` event on `document` whose
 
 - Layout, text, contrast, names and overflow are measured in the isolated world. A page can only change them by really changing the document.
 - The error log is the page's word. The collector runs in the page's world, so a hostile page can forge entries (`dispatchEvent(new ErrorEvent("error"))` or a direct post to the `lab` handler) and might hide some. Treat log text as untrusted data everywhere, including in a repair prompt.
-- Removing `RTCPeerConnection` stops ordinary use. A new blank frame may hand out a fresh copy before the collector reaches it, so it is a second line. The network rule belongs to the shell and the policy.
+- Removing `RTCPeerConnection` stops ordinary use. Under Playwright the collector also reaches new blank frames in time, in both engines. Playwright injects it differently from `WKUserScript`, so that is no proof for the app: a blank frame there may hand out a fresh copy first. The shell needs its own test of `document.body.append(document.createElement("iframe")); window[0].RTCPeerConnection`.
+
+## Holes
+
+`tests/browser.spec.mjs` pins what gets past the policy and the scripts (tests named `hole:`), measured in real engines:
+
+| Way out | WebKit | Chromium | Who closes it |
+|---|---|---|---|
+| `location`, `<meta http-equiv="refresh">` in the main frame | leaves | leaves | shell: cancel the navigation |
+| `<a target="_blank">` pressed by a script | opens a window and requests the address | same | shell: return `nil` |
+| `<link rel="preconnect">`, in the markup or added later | opens a TCP connection, sends nothing on it over http; https would show the host name | nothing seen | shell: no route to the network |
+| `<link rel="dns-prefetch">` | not measured, a local test cannot see DNS | not measured | shell: same |
+| speculation rules | not followed | fetches the address | not needed while the app uses WebKit |
 
 Limits: only the main frame is measured, and errors inside frames reach the shell but not the report. A script cannot see event listeners, so `keyboard` goes by pointer cursors, `onclick` and roles. Contrast skips images, gradients, transparency and layered elements. Files, drag and drop, and drawing on a canvas are not tried.
 
@@ -108,4 +123,4 @@ Limits: only the main frame is measured, and errors inside frames reach the shel
 
 ## Tests
 
-`cd tests && npm ci && npm test` needs no browser. It runs both scripts in jsdom, each with its own JavaScript globals, with a simulated layout, and renders the bundled React, icons and charts in Node. jsdom has no layout engine and no content policy, so `npm run test:browser` runs the same fixtures and the network tests in real engines: `npx playwright install webkit chromium` first. In Chromium the tester runs in an isolated world made over the DevTools protocol. Playwright offers none for WebKit, so there it runs in the page's world and the fixture that breaks JavaScript's built-ins is skipped.
+`cd tests && npm ci && npm test` needs no browser. It runs both scripts in jsdom, each with its own JavaScript globals, with a simulated layout, and renders the bundled React, icons and charts in Node. jsdom has no layout engine and no content policy, so `npm run test:browser` runs the same fixtures and the network tests in real engines: `npx playwright install webkit chromium` first. The tester runs in an isolated world in both: Chromium makes one over the DevTools protocol, and in WebKit it borrows Playwright's own through a selector engine. The tests play the shell's part by refusing later navigations and new windows. Tests named `control:` load the same pages with no policy and no collector and see the requests arrive, so silence in the others means something.
