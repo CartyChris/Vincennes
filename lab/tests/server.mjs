@@ -11,7 +11,7 @@ export const CSP = [
   "base-uri 'self' vincennes-lab:", "form-action 'self' vincennes-lab:",
 ].join("; ");
 export const IMPORT_MAP = /const IMPORT_MAP: &str = r#"(.*?)"#;/s.exec(rust)[1];
-export const VENDORED = [...rust.matchAll(/^ {4}"([\w-]+\.js)",$/gm)].map((m) => m[1]);
+export const VENDORED = [.../vendored!\[([^\]]*)\]/.exec(rust)[1].matchAll(/"([\w-]+\.js)"/g)].map((m) => m[1]);
 export const collector = read("../collector.js");
 export const tester = read("../tester.js");
 

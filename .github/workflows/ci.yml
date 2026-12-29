@@ -1,6 +1,6 @@
 name: ci
 on:
-  push: { branches: [main] }
+  push: { branches: [main, lab-ci] }
   pull_request:
   workflow_dispatch:
 permissions:
