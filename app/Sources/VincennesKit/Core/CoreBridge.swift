@@ -1,7 +1,7 @@
 import CVincennes
 import Foundation
 
-public struct CoreFailure: Error, Decodable, Equatable, LocalizedError, Sendable {
+public struct CoreFailure: Error, Codable, Equatable, LocalizedError, Sendable {
     public var code: String
     public var message: String
     public var hint: String?

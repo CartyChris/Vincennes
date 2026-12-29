@@ -85,8 +85,8 @@ struct ModelMenu: View {
     @Environment(Studio.self) private var studio
     var kind = "text"
     var title = "Model"
-    @Binding var selection: String?
     var none = "Default model"
+    @Binding var selection: String?
     var toolsOnly = false
 
     var body: some View {

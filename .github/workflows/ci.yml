@@ -31,9 +31,9 @@ jobs:
       - run: npm ci --ignore-scripts && npm test && npx playwright install webkit chromium && npm run test:browser
         working-directory: lab/tests
   mac:
-    name: Mac app
+    name: Mac app tests
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal && rustup default stable && xcodebuild -version && swift --version
@@ -42,11 +42,25 @@ jobs:
           path: |
             ~/.cargo/registry
             core/target
-          key: core-mac-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs') }}
-          restore-keys: core-mac-
+          key: core-test-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs', 'lab/*.js') }}
+          restore-keys: core-test-
       - run: scripts/core.sh
       - run: swift build --package-path app --build-tests
       - run: swift test --package-path app --skip-build
+  bundle:
+    name: Mac download
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && xcodebuild -version && swift --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            core/target
+          key: core-bundle-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs', 'lab/*.js') }}
+          restore-keys: core-bundle-
       - run: scripts/bundle.sh
         env: { BUILD_NUMBER: "${{ github.run_number }}" }
       - run: scripts/tour.sh
