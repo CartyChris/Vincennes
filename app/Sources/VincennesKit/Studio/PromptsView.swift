@@ -8,11 +8,12 @@ struct PromptsView: View {
     @State private var people: [Persona] = []
     @State private var personQuery = ""
     @State private var showing = "prompts"
+    @State private var doomed: Prompt?
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("Show", selection: $showing) { Text("Prompts").tag("prompts"); Text("Venice characters").tag("characters") }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 300).padding(10)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 300).frame(height: 44)
             Divider()
             if showing == "prompts" { prompts } else { characters }
         }
@@ -21,26 +22,30 @@ struct PromptsView: View {
     private var prompts: some View {
         HSplitView {
             List(selection: $selected) {
-                ForEach(studio.prompts) { prompt in
-                    VStack(alignment: .leading) {
-                        Text(prompt.title)
-                        Text(prompt.builtin ? "Built in" : "Yours").font(.caption).foregroundStyle(.secondary)
-                    }.tag(prompt.id)
-                }
-            }.frame(minWidth: 210, idealWidth: 260, maxWidth: 360)
+                rows("Yours", studio.prompts.filter { !$0.builtin })
+                rows("Built in", studio.prompts.filter(\.builtin))
+            }.listStyle(.inset).tint(Theme.prominent).frame(minWidth: 190, idealWidth: 240, maxWidth: 260)
             VStack(alignment: .leading, spacing: 14) {
-                TextField("Title", text: $title).font(.title3).textFieldStyle(.plain)
-                PromptBox(text: $text, placeholder: "Write the prompt. Use {{name}} for a blank to fill in.", minHeight: 260, maxHeight: .infinity)
+                TextField("Title", text: $title).font(.title2.weight(.semibold)).textFieldStyle(.plain)
+                PromptBox(text: $text, placeholder: "Write the prompt. Use {{name}} for a blank to fill in.", minHeight: 200, maxHeight: .infinity, fills: true)
                 HStack {
                     Button("New prompt") { selected = nil; title = ""; text = "" }
-                    if let current, !current.builtin { Button("Delete", role: .destructive) { delete(current) } }
+                    if let current, !current.builtin { Button("Delete", role: .destructive) { doomed = current } }
                     Spacer()
                     Button("Use on Venice") { studio.draft = text; studio.panelTab = .compose; studio.panelOpen = true; studio.section = .site }.disabled(text.isEmpty)
-                    Button(current?.builtin == true ? "Save a copy" : "Save") { save() }.buttonStyle(.borderedProminent).keyboardShortcut("s").disabled(title.isEmpty || text.isEmpty)
+                    Button(current?.builtin == true ? "Save a copy" : "Save") { save() }.primaryAction().help("Save (⌘S)").keyboardShortcut("s").disabled(title.isEmpty || text.isEmpty)
                 }
             }.padding(20).frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .onAppear { if selected == nil, title.isEmpty, text.isEmpty { selected = studio.prompts.first?.id } }
+        .confirmDelete($doomed, name: { $0.title }) { delete($0) }
         .onChange(of: selected) { if let current { title = current.title; text = current.body } }
+    }
+
+    @ViewBuilder private func rows(_ name: String, _ list: [Prompt]) -> some View {
+        if !list.isEmpty {
+            Section(name) { ForEach(list) { Text($0.title).lineLimit(1).padding(.vertical, 2).listRowSeparator(.hidden).tag($0.id) } }
+        }
     }
 
     private var characters: some View {
@@ -51,7 +56,7 @@ struct PromptsView: View {
             }.frame(maxWidth: 520).padding(16)
             if people.isEmpty {
                 EmptyState(symbol: "theatermasks", title: "Chat with a character", text: studio.hasKey ? "Search to find one, then start an API chat with it." : "This needs your Venice API key. On Venice's own site, characters work without one.") {
-                    if studio.hasKey { Button("Show popular ones") { search() } } else { Button("Add API key") { studio.settingsOpen = true } }
+                    if studio.hasKey { Button("Show popular ones") { search() } } else { Button("Add API key") { studio.settingsOpen = true }.primaryAction() }
                 }
             } else {
                 ScrollView {
@@ -59,7 +64,7 @@ struct PromptsView: View {
                         ForEach(people) { person in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(person.name).font(.headline).lineLimit(1)
-                                Text(person.description).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                                Text(person.description).font(.callout).foregroundStyle(Theme.quiet).lineLimit(4)
                                 Spacer(minLength: 0)
                                 Button("Start a chat") { studio.newChat(persona: person) }
                             }.frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading).card()

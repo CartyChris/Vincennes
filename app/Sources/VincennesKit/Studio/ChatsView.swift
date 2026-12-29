@@ -4,15 +4,18 @@ import UniformTypeIdentifiers
 struct ChatsView: View {
     @Environment(Studio.self) private var studio
     @State private var query = ""
+    @State private var doomed: ChatSummary?
     var body: some View {
+        let shown = studio.chats.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.preview.localizedCaseInsensitiveContains(query) }
         HSplitView {
             VStack(spacing: 0) {
                 HStack {
                     TextField("Search", text: $query).textFieldStyle(.roundedBorder)
-                    Button("New chat", systemImage: "square.and.pencil") { studio.chat = nil }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                }.padding(10)
+                    Button("New chat", systemImage: "square.and.pencil") { studio.chat = nil }.quietIcon("New chat (⌘N)")
+                }.padding(.horizontal, 10).frame(height: 44)
+                Divider()
                 List(selection: Binding(get: { studio.chat?.id }, set: { if let id = $0 { studio.openChat(id) } })) {
-                    ForEach(studio.chats.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.preview.localizedCaseInsensitiveContains(query) }) { chat in
+                    ForEach(shown) { chat in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
                                 Text(chat.title).lineLimit(1)
@@ -20,18 +23,28 @@ struct ChatsView: View {
                                 if chat.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary) }
                                 Text(Format.when(chat.updatedAt)).font(.caption).foregroundStyle(.secondary)
                             }
-                            Text(chat.preview.isEmpty ? "Empty" : chat.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(Self.snippet(chat.preview)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        .padding(.vertical, 3)
+                        .listRowSeparator(.hidden)
                         .tag(chat.id)
                         .contextMenu {
                             Button(chat.pinned ? "Unpin" : "Pin") { pin(chat) }
-                            Button("Delete", role: .destructive) { studio.deleteChat(chat.id) }
+                            Button("Delete", role: .destructive) { doomed = chat }
                         }
                     }
-                }.listStyle(.sidebar)
-            }.frame(minWidth: 210, idealWidth: 250, maxWidth: 360)
+                }
+                .listStyle(.inset).tint(Theme.prominent)
+                .overlay { if shown.isEmpty { Text(query.isEmpty ? "No chats yet" : "No matches").foregroundStyle(Theme.quiet) } }
+            }.frame(minWidth: 190, idealWidth: 240, maxWidth: 260)
             ChatDetail().frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .confirmDelete($doomed, name: { $0.title }) { studio.deleteChat($0.id) }
+    }
+    /// The words before any code, because raw code makes a poor preview.
+    static func snippet(_ preview: String) -> String {
+        let words = preview.components(separatedBy: "```")[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? (preview.isEmpty ? "Empty" : "Code") : words
     }
     private func pin(_ chat: ChatSummary) {
         studio.act { bridge in
@@ -63,22 +76,22 @@ private struct ChatDetail: View {
             } else {
                 EmptyState(symbol: "bubble.left.and.bubble.right", title: "Chat through Venice's API",
                            text: studio.hasKey ? "Pick any Venice model, attach files, and send code straight to the Lab." : "Add your Venice API key to chat here. The Venice tab works without one.") {
-                    if !studio.hasKey { Button("Add API key") { studio.settingsOpen = true }.keyboardShortcut(.defaultAction) }
+                    if !studio.hasKey { Button("Add API key") { studio.settingsOpen = true }.keyboardShortcut(.defaultAction).primaryAction() }
                 }
             }
-            ChatComposer()
+            if studio.hasKey || studio.chat != nil { ChatComposer() }
         }
     }
 
     private func header(_ chat: Chat) -> some View {
         HStack {
-            Text(chat.title).font(.title3.weight(.semibold)).lineLimit(1)
+            Text(chat.title).font(.title3.weight(.semibold)).lineLimit(1).help(chat.title)
             Spacer()
-            Label("API", systemImage: "bolt.horizontal").font(.caption).foregroundStyle(.secondary).help("This chat uses your API key. It doesn't appear on Venice's site.")
-            Button("Chat settings", systemImage: "slider.horizontal.3") { optionsOpen.toggle() }.labelStyle(.iconOnly)
+            Text("API chat").font(.callout).foregroundStyle(Theme.quiet).help("This chat uses your API key. It doesn't appear on Venice's site.")
+            Button("Chat settings", systemImage: "slider.horizontal.3") { optionsOpen.toggle() }.quietIcon("Chat settings")
                 .popover(isPresented: $optionsOpen, arrowEdge: .bottom) { ChatSettings(chat: chat).frame(width: 340) }
-            Button("Export", systemImage: "square.and.arrow.up") { export(chat) }.labelStyle(.iconOnly)
-        }.buttonStyle(.borderless).padding(.horizontal, 16).padding(.vertical, 10)
+            Button("Export", systemImage: "square.and.arrow.up") { export(chat) }.quietIcon("Export as Markdown")
+        }.padding(.leading, 20).padding(.trailing, 12).frame(height: 44)
     }
 
     private func export(_ chat: Chat) {
@@ -137,7 +150,7 @@ private struct MessageView: View {
         if message.role == "user" {
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.attachments.isEmpty {
-                    HStack { ForEach(message.attachments, id: \.self) { file in Label("\(file.name), \(Format.bytes(file.bytes))", systemImage: "paperclip").font(.caption).padding(6).background(.quaternary, in: Capsule()) } }
+                    ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(message.attachments, id: \.self) { file in Label("\(file.name), \(Format.bytes(file.bytes))", systemImage: "paperclip").font(.caption).padding(6).background(.quaternary, in: Capsule()) } } }.fixedSize(horizontal: message.attachments.count < 3, vertical: false)
                 }
                 Text(message.text).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Theme.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -145,13 +158,13 @@ private struct MessageView: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(studio.modelName(message.model)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(studio.modelName(message.model)).font(.caption.weight(.semibold)).foregroundStyle(Theme.quiet)
                     if message.status == "streaming" { ProgressView().controlSize(.mini) }
                 }
                 if !message.reasoning.isEmpty {
                     DisclosureGroup(isExpanded: $showThinking) {
-                        Text(message.reasoning).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    } label: { Text("Thinking").font(.callout).foregroundStyle(.secondary) }
+                        Text(message.reasoning).font(.callout).foregroundStyle(Theme.quiet).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    } label: { Text("Thinking").font(.callout).foregroundStyle(Theme.quiet) }
                 }
                 if !message.text.isEmpty {
                     MarkdownText(text: message.text) { language, code in
@@ -159,7 +172,7 @@ private struct MessageView: View {
                     }
                 }
                 if let error = message.error {
-                    Label { VStack(alignment: .leading) { Text(error.message); if let hint = error.hint { Text(hint).foregroundStyle(.secondary) } } } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn) }.card(padding: 10)
+                    Label { VStack(alignment: .leading) { Text(error.message); if let hint = error.hint { Text(hint).foregroundStyle(Theme.quiet) } } } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn) }.card(padding: 10)
                 }
                 ForEach(message.artifacts, id: \.self) { id in ArtifactChip(id: id) }
                 if !message.citations.isEmpty { sources }
@@ -170,7 +183,7 @@ private struct MessageView: View {
 
     private var sources: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Sources").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("Sources").font(.caption.weight(.semibold)).foregroundStyle(Theme.quiet)
             ForEach(message.citations, id: \.self) { source in
                 if let url = URL(string: source.url), url.scheme == "https" { Link(source.title.isEmpty ? (url.host() ?? source.url) : source.title, destination: url).font(.callout).help(source.url) }
             }
@@ -178,14 +191,14 @@ private struct MessageView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
-            Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string) }
-            Button("Branch from here", systemImage: "arrow.triangle.branch") { branch() }
-            if isLast { Button("Try again", systemImage: "arrow.clockwise") { retry() } }
-            if message.status == "stopped" { Text("Stopped").foregroundStyle(.secondary) }
+        HStack(spacing: 4) {
+            Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string) }.quietIcon("Copy this answer")
+            Button("Branch from here", systemImage: "arrow.triangle.branch") { branch() }.quietIcon("Start a new chat from here")
+            if isLast { Button("Try again", systemImage: "arrow.clockwise") { retry() }.quietIcon("Try again") }
+            if message.status == "stopped" { Text("Stopped").foregroundStyle(Theme.quiet) }
             Spacer()
-            if let cost = message.costUsd { Text(Format.usd(cost)).foregroundStyle(.secondary) }
-        }.labelStyle(.iconOnly).buttonStyle(.borderless).font(.caption)
+            if let cost = message.costUsd { Text(Format.usd(cost)).foregroundStyle(Theme.quiet).help("What this answer cost") }
+        }.font(.callout).padding(.leading, -6)
     }
 
     private func branch() {
@@ -214,7 +227,7 @@ struct ArtifactChip: View {
                 Image(systemName: "testtube.2").foregroundStyle(Theme.accent)
                 VStack(alignment: .leading) {
                     Text(artifact.title).fontWeight(.medium).lineLimit(1)
-                    Text(artifact.currentReport?.headline ?? "Not tested yet").font(.caption).foregroundStyle(.secondary)
+                    Text(artifact.currentReport?.headline ?? "Not tested yet").font(.caption).foregroundStyle(Theme.quiet)
                 }
                 Spacer()
                 if studio.testing.contains(id) { ProgressView().controlSize(.small) }
@@ -238,22 +251,22 @@ private struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !files.isEmpty {
-                HStack { ForEach(files) { file in Button { files.removeAll { $0.id == file.id } } label: { Label(file.name, systemImage: "xmark.circle.fill") }.buttonStyle(.bordered).controlSize(.small).help("Remove") } }
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(files) { file in Button { files.removeAll { $0.id == file.id } } label: { Label(file.name, systemImage: "xmark.circle.fill") }.buttonStyle(.bordered).controlSize(.small).help("Remove") } } }
             }
-            PromptBox(text: $text, placeholder: "Message", minHeight: 64, maxHeight: 220)
+            PromptBox(text: $text, placeholder: "Message", minHeight: 60, maxHeight: 220)
             HStack(spacing: 12) {
-                Button("Attach", systemImage: "paperclip") { picking = true }.labelStyle(.iconOnly)
-                ModelMenu(selection: Binding(get: { studio.chat?.model ?? model }, set: { choose($0) })).labelsHidden().frame(maxWidth: 260)
+                Button("Attach", systemImage: "paperclip") { picking = true }.quietIcon("Attach files")
+                ModelMenu(selection: Binding(get: { studio.chat?.model ?? model }, set: { choose($0) })).labelsHidden().fixedSize()
                 Spacer()
                 if streaming {
                     Button("Stop", systemImage: "stop.fill") { if let id = studio.chat?.id { studio.act { try await $0.run("chat.stop", ["id": .string(id)]) } } }.keyboardShortcut(".", modifiers: .command)
                 } else {
-                    Button { send() } label: { Label("Send", systemImage: "arrow.up") }.buttonStyle(.borderedProminent)
+                    Button { send() } label: { Label("Send", systemImage: "arrow.up") }.primaryAction()
                         .keyboardShortcut(.return, modifiers: .command).disabled(sending || (text.isEmpty && files.isEmpty)).help("Send (⌘Return)")
                 }
             }
         }
-        .padding(14).frame(maxWidth: 860).frame(maxWidth: .infinity)
+        .padding(.horizontal, 20).padding(.vertical, 14).frame(maxWidth: 860).frame(maxWidth: .infinity)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { urls.forEach(add) }
         }

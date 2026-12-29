@@ -2,10 +2,13 @@ import SwiftUI
 
 struct RunsView: View {
     @Environment(Studio.self) private var studio
+    @State private var doomed: RunSummary?
     var body: some View {
         HSplitView {
             VStack(spacing: 0) {
-                Button { studio.run = nil; studio.newRunOpen = true } label: { Label("New run", systemImage: "plus").frame(maxWidth: .infinity) }.padding(10)
+                Button { studio.run = nil; studio.newRunOpen = true } label: { Label("New run", systemImage: "plus").frame(maxWidth: .infinity) }
+                    .help("New run (⇧⌘N)").padding(.horizontal, 10).frame(height: 44)
+                Divider()
                 List(selection: Binding(get: { studio.newRunOpen ? nil : studio.run?.id }, set: { if let id = $0 { studio.openRun(id) } })) {
                     ForEach(studio.runs) { run in
                         HStack(spacing: 8) {
@@ -14,12 +17,18 @@ struct RunsView: View {
                                 Text(run.title).lineLimit(1)
                                 Text("\(Self.names[run.type] ?? run.type), \(Format.when(run.updatedAt))").font(.caption).foregroundStyle(.secondary)
                             }
-                        }.tag(run.id).contextMenu { Button("Delete", role: .destructive) { delete(run.id) } }
+                        }
+                        .padding(.vertical, 3).frame(minHeight: 38)
+                        .listRowSeparator(.hidden)
+                        .tag(run.id).contextMenu { Button("Delete", role: .destructive) { doomed = run } }
                     }
-                }.listStyle(.sidebar)
-            }.frame(minWidth: 210, idealWidth: 250, maxWidth: 360)
+                }
+                .listStyle(.inset).tint(Theme.prominent)
+                .overlay { if studio.runs.isEmpty { Text("No runs yet").foregroundStyle(Theme.quiet) } }
+            }.frame(minWidth: 190, idealWidth: 240, maxWidth: 260)
             Group { if let run = studio.run, !studio.newRunOpen { RunDetail(run: run) } else { NewRun() } }.frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .confirmDelete($doomed, name: { $0.title }) { delete($0.id) }
     }
     private func delete(_ id: String) {
         studio.act { bridge in
@@ -69,38 +78,60 @@ private struct NewRun: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("What should Venice work on?").font(.largeTitle.bold())
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("What should Venice work on?").font(.title.bold())
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
                     ForEach(Self.kinds, id: \.0) { kind in
                         Button { type = kind.0 } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label(kind.1, systemImage: kind.2).font(.headline)
-                                Text(kind.3).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                Text(kind.3).font(.callout).foregroundStyle(Theme.quiet).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
-                            }.frame(maxWidth: .infinity, minHeight: 78, alignment: .topLeading).card()
+                            }.frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading).card(padding: 12).contentShape(Rectangle())
                                 .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(type == kind.0 ? Theme.accent : .clear, lineWidth: 2))
                         }.buttonStyle(.plain).accessibilityAddTraits(type == kind.0 ? .isSelected : [])
                     }
                 }
-                PromptBox(text: $goal, placeholder: type == "arena" ? "Prompt for every model" : "Goal, with anything it must include", minHeight: 120)
+                PromptBox(text: $goal, placeholder: type == "arena" ? "Prompt for every model" : "Goal, with anything it must include", minHeight: 96)
                 details
-                HStack(spacing: 16) {
-                    Button("Start") { start() }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers: .command).disabled(!ready)
-                    if !studio.hasKey { Text("Needs your Venice API key."); Button("Add API key") { studio.settingsOpen = true } }
-                    else { Text("Uses the API, billed to your Venice balance.").foregroundStyle(.secondary) }
-                }
-            }.padding(28).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
-        }.onAppear { limit = studio.settings.runLimitUsd }
+            }.padding(.horizontal, 28).padding(.vertical, 22).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
+        .onAppear { limit = studio.settings.runLimitUsd }
+    }
+
+    /// Stays in view, however long the form is.
+    private var startBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 14) {
+                if studio.hasKey { Text(hint).foregroundStyle(Theme.quiet) }
+                else { Text("This needs your Venice API key."); Button("Add API key") { studio.settingsOpen = true } }
+                Spacer()
+                Button("Start") { start() }.primaryAction().controlSize(.large).help("Start (⌘Return)").keyboardShortcut(.return, modifiers: .command).disabled(!ready)
+            }.padding(.horizontal, 28).padding(.vertical, 12).frame(maxWidth: 860).frame(maxWidth: .infinity)
+        }.background(.bar)
+    }
+    private var hint: String {
+        if goal.isEmpty { return type == "arena" ? "Write a prompt to start." : "Write a goal to start." }
+        if type == "arena", !(2...6).contains(contenders.count) { return "Choose 2 to 6 models." }
+        return "Uses the API, billed to your Venice balance."
+    }
+
+    private func row<Content: View>(_ name: String, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(name).foregroundStyle(Theme.quiet).frame(width: 74, alignment: .leading).accessibilityHidden(true)
+            content()
+        }
     }
 
     @ViewBuilder private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
             switch type {
             case "build":
-                ModelMenu(title: "Builder", selection: $model)
-                ModelMenu(title: "Reviewer", none: "No reviewer", selection: $reviewer)
-                Stepper("Up to \(rounds) rounds", value: $rounds, in: 1...10)
+                row("Builder") { ModelMenu(title: "Builder", selection: $model).labelsHidden().fixedSize() }
+                row("Reviewer") { ModelMenu(title: "Reviewer", none: "No reviewer", selection: $reviewer).labelsHidden().fixedSize() }
+                row("Rounds") { Stepper("Up to \(rounds) rounds", value: $rounds, in: 1...10) }
             case "arena":
                 Text("Models (choose 2 to 6)").font(.headline)
                 ScrollView {
@@ -110,16 +141,16 @@ private struct NewRun: View {
                         }
                     }
                 }.frame(maxHeight: 190)
-                ModelMenu(title: "Judge", none: "No judge, I'll compare them", selection: $judge)
+                row("Judge") { ModelMenu(title: "Judge", none: "No judge, I'll compare them", selection: $judge).labelsHidden().fixedSize() }
             case "crew":
                 Picker("Order", selection: $panel) { Text("One after another").tag(false); Text("Side by side, the last one merges").tag(true) }
                 ForEach($members) { $item in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             TextField("Name", text: $item.name).frame(width: 150)
-                            ModelMenu(selection: $item.model).labelsHidden()
+                            ModelMenu(selection: $item.model).labelsHidden().fixedSize()
                             Spacer()
-                            if members.count > 2 { Button("Remove", systemImage: "trash") { members.removeAll { $0.id == item.id } }.labelStyle(.iconOnly).buttonStyle(.borderless) }
+                            if members.count > 2 { Button("Remove", systemImage: "trash") { members.removeAll { $0.id == item.id } }.quietIcon("Remove this agent") }
                         }
                         TextField("Role", text: $item.role, axis: .vertical).lineLimit(1...4)
                         toolPicker($item.tools)
@@ -127,16 +158,16 @@ private struct NewRun: View {
                 }
                 if members.count < 8 { Button("Add an agent", systemImage: "plus") { members.append(Member(name: "Agent \(members.count + 1)", role: "")) }.buttonStyle(.borderless) }
             default:
-                ModelMenu(selection: $model, toolsOnly: true)
-                toolPicker($tools)
+                row("Model") { ModelMenu(selection: $model, toolsOnly: true).labelsHidden().fixedSize() }
+                row("Tools") { toolPicker($tools) }
             }
             if type != "arena" {
-                HStack(spacing: 24) {
+                row("Limits") {
                     Stepper("Stop at \(Format.usd(limit))", value: $limit, in: 0.25...50, step: 0.25)
-                    Stepper("or \(steps) steps", value: $steps, in: 2...100, step: 2)
+                    Stepper("or \(steps) steps", value: $steps, in: 2...100, step: 2).padding(.leading, 8)
                 }
             }
-        }.card(padding: 16)
+        }.frame(maxWidth: .infinity, alignment: .leading).card(padding: 16)
     }
 
     private func toolPicker(_ selection: Binding<Set<String>>) -> some View {
@@ -180,13 +211,13 @@ private struct RunDetail: View {
             HStack(spacing: 10) {
                 StatusDot(status: run.status)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(run.title).font(.title3.weight(.semibold)).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(run.title).font(.title3.weight(.semibold)).lineLimit(1).help(run.title)
+                    Text(subtitle).font(.callout).foregroundStyle(Theme.quiet).lineLimit(1)
                 }
                 Spacer()
                 if run.isActive { Button("Stop", systemImage: "stop.fill") { studio.act { try await $0.run("run.cancel", ["id": .string(run.id)]) } } }
                 if let id = run.artifact { Button("Open in Lab", systemImage: "testtube.2") { studio.openArtifact(id) } }
-            }.padding(14)
+            }.padding(.horizontal, 20).padding(.vertical, 12)
             Divider()
             ForEach(run.approvals.filter { $0.state == "open" }) { ApprovalCard(approval: $0) }
             if run.type == "arena" { arena } else { timeline }
@@ -203,7 +234,7 @@ private struct RunDetail: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 ForEach(run.lanes) { lane in
-                    if run.lanes.count > 1 { HStack { StatusDot(status: lane.status); Text(lane.name).font(.headline); Text(studio.modelName(lane.model)).foregroundStyle(.secondary) }.padding(.top, 6) }
+                    if run.lanes.count > 1 { HStack { StatusDot(status: lane.status); Text(lane.name).font(.headline); Text(studio.modelName(lane.model)).foregroundStyle(Theme.quiet) }.padding(.top, 6) }
                     ForEach(lane.steps) { StepRow(step: $0) }
                 }
                 outcome
@@ -213,24 +244,29 @@ private struct RunDetail: View {
 
     private var arena: some View {
         VStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(run.lanes) { lane in
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack { StatusDot(status: lane.status); Text(studio.modelName(lane.model)).font(.headline).lineLimit(1) }
-                            ScrollView { VStack(alignment: .leading, spacing: 12) { ForEach(lane.steps) { MarkdownText(text: $0.text) } }.frame(maxWidth: .infinity, alignment: .leading) }
-                        }.card().frame(width: 360)
-                    }
-                }.padding(16)
+            GeometryReader { box in
+                // The answers share the width, until they would be too narrow to read.
+                let count = CGFloat(max(run.lanes.count, 1))
+                let width = max(260, (box.size.width - 32 - 14 * (count - 1)) / count)
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(run.lanes) { lane in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack { StatusDot(status: lane.status); Text(studio.modelName(lane.model)).font(.headline).lineLimit(1) }
+                                ScrollView { VStack(alignment: .leading, spacing: 12) { ForEach(lane.steps) { MarkdownText(text: $0.text) } }.frame(maxWidth: .infinity, alignment: .leading) }
+                            }.card().frame(width: width)
+                        }
+                    }.padding(16).frame(height: box.size.height)
+                }
             }
-            if run.result != nil || run.reason != nil { Divider(); ScrollView { outcome.padding(16) }.frame(maxHeight: 220) }
+            if run.result != nil || run.reason != nil { Divider(); ScrollView { outcome.padding(16) }.frame(maxHeight: 200) }
         }
     }
 
     @ViewBuilder private var outcome: some View {
-        if let reason = run.reason, !run.isActive, run.status != "done" { Label(reason, systemImage: "info.circle").foregroundStyle(.secondary) }
+        if let reason = run.reason, !run.isActive, run.status != "done" { Label(reason, systemImage: "info.circle").foregroundStyle(Theme.quiet).frame(maxWidth: .infinity, alignment: .leading) }
         if let result = run.result, !run.isActive {
-            VStack(alignment: .leading, spacing: 8) { Text(run.type == "arena" ? "Judge's ranking" : "Result").font(.headline); MarkdownText(text: result) }.card(padding: 16)
+            VStack(alignment: .leading, spacing: 8) { Text(run.type == "arena" ? "Judge's ranking" : "Result").font(.headline); MarkdownText(text: result) }.frame(maxWidth: .infinity, alignment: .leading).card(padding: 16)
         }
     }
 }
@@ -238,17 +274,20 @@ private struct RunDetail: View {
 private struct StepRow: View {
     var step: RunStep
     @State private var open = false
+    /// Text that three lines can't hold also needs a way to be read.
+    private var cutShort: Bool { step.kind != "say" && (step.text.count > 280 || step.text.filter { $0 == "\n" }.count > 2) }
     static let symbols = ["think": "brain", "say": "text.bubble", "tool": "wrench.and.screwdriver", "test": "testtube.2", "note": "info.circle"]
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            if step.status == "done" { Image(systemName: Self.symbols[step.kind] ?? "circle").foregroundStyle(.secondary).frame(width: 18) } else { StatusDot(status: step.status) }
+            if step.status == "done" { Image(systemName: Self.symbols[step.kind] ?? "circle").foregroundStyle(Theme.quiet).frame(width: 18).accessibilityHidden(true) } else { StatusDot(status: step.status) }
             VStack(alignment: .leading, spacing: 6) {
                 Text(step.title).fontWeight(.medium)
                 if step.kind == "say" { MarkdownText(text: step.text) }
-                else if !step.text.isEmpty { Text(step.text).font(.callout).foregroundStyle(.secondary).lineLimit(open ? nil : 3).textSelection(.enabled) }
-                if let detail = step.detail, !detail.isEmpty {
-                    Button(open ? "Less" : "More") { open.toggle() }.buttonStyle(.link).font(.callout)
-                    if open { ScrollView { Text(detail).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 260).card(padding: 10) }
+                else if !step.text.isEmpty { Text(step.text).font(.callout).foregroundStyle(Theme.quiet).lineLimit(open ? nil : 3).textSelection(.enabled) }
+                let detail = step.detail ?? ""
+                if !detail.isEmpty || cutShort {
+                    Button(open ? "Show less" : "Show more") { open.toggle() }.buttonStyle(.borderless).font(.callout)
+                    if open, !detail.isEmpty { ScrollView { Text(detail).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 260).card(padding: 10) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -267,16 +306,18 @@ private struct ApprovalCard: View {
         }
     }
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "hand.raised.fill").font(.title2).foregroundStyle(Theme.accent)
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "hand.raised.fill").font(.title2).foregroundStyle(Theme.accent).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(question).fontWeight(.semibold)
-                Text(approval.summary).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                Text(approval.summary).font(.callout).foregroundStyle(Theme.quiet).lineLimit(3)
+                HStack {
+                    Button("Allow once") { studio.decide(approval, "once") }.primaryAction()
+                    Button("Allow for this run") { studio.decide(approval, "always_this_run") }
+                    Button("Don't allow") { studio.decide(approval, "deny") }
+                }.padding(.top, 4)
             }
-            Spacer()
-            Button("Don't allow") { studio.decide(approval, "deny") }
-            Button("Allow for this run") { studio.decide(approval, "always_this_run") }
-            Button("Allow once") { studio.decide(approval, "once") }.buttonStyle(.borderedProminent)
-        }.padding(14).background(Theme.accent.opacity(0.1))
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 20).padding(.vertical, 14).background(Theme.accent.opacity(0.1))
     }
 }

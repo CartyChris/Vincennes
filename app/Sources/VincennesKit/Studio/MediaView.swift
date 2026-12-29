@@ -19,14 +19,16 @@ struct MediaView: View {
                     Picker("Make", selection: $tool) { ForEach(Tool.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
                     if studio.hasKey { MediaForm(tool: tool, start: selected).id(tool) }
                     else {
-                        Text("Media tools use Venice's API. Add your key to use them here, or use Studio on Venice's own site in the Venice tab.").foregroundStyle(.secondary)
-                        Button("Add API key") { studio.settingsOpen = true }.buttonStyle(.borderedProminent)
+                        Text("Media tools use Venice's API. Add your key to use them here, or use Studio on Venice's own site in the Venice tab.").foregroundStyle(Theme.quiet)
+                        Button("Add API key") { studio.settingsOpen = true }.primaryAction()
                     }
                 }.padding(16)
-            }.frame(minWidth: 320, idealWidth: 360, maxWidth: 460)
+            }.frame(minWidth: 310, idealWidth: 350, maxWidth: 380)
             gallery.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    private func toggle(_ asset: Asset) { selected = selected?.id == asset.id ? nil : asset }
 
     private var gallery: some View {
         VStack(spacing: 0) {
@@ -35,7 +37,7 @@ struct MediaView: View {
                     StatusDot(status: job.status)
                     VStack(alignment: .leading) {
                         Text(job.prompt).lineLimit(1)
-                        Text(job.error?.message ?? (job.etaS.map { "Venice says about \($0) seconds" } ?? "Venice is making this \(job.kind)")).font(.caption).foregroundStyle(.secondary)
+                        Text(job.error?.message ?? (job.etaS.map { "Venice says about \($0) seconds" } ?? "Venice is making this \(job.kind)")).font(.caption).foregroundStyle(Theme.quiet)
                     }
                     Spacer()
                     if job.status == "failed" { Button("Dismiss") { studio.act { bridge in try await bridge.run("job.forget", ["id": .string(job.id)]); studio.jobs = try await bridge.call("job.list") } } }
@@ -47,10 +49,20 @@ struct MediaView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 12)], spacing: 12) {
-                        ForEach(studio.assets) { asset in AssetTile(asset: asset, isSelected: selected?.id == asset.id).onTapGesture { selected = selected?.id == asset.id ? nil : asset } }
+                        ForEach(studio.assets) { asset in
+                            // Not a button, because a button would keep the tile from being dragged out.
+                            AssetTile(asset: asset, isSelected: selected?.id == asset.id)
+                                .draggable(asset.url).help(asset.prompt)
+                                .onTapGesture { toggle(asset) }
+                                .focusable()
+                                .onKeyPress(keys: [.space, .return]) { _ in toggle(asset); return .handled }
+                                .accessibilityElement().accessibilityLabel("\(asset.kind): \(asset.prompt)")
+                                .accessibilityAddTraits(selected?.id == asset.id ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { toggle(asset) }
+                        }
                     }.padding(16)
                 }
-                if let selected { AssetBar(asset: selected) { self.selected = nil } }
+                if let selected { AssetBar(asset: selected) { self.selected = nil }.id(selected.id) }
             }
         }
     }
@@ -60,20 +72,21 @@ private struct AssetTile: View {
     var asset: Asset
     var isSelected: Bool
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            picture
+            Text(asset.prompt).font(.callout).lineLimit(1).foregroundStyle(Theme.quiet)
+        }.contentShape(Rectangle())
+    }
+    private var picture: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary)
             if asset.kind == "image", let image = NSImage(contentsOf: asset.url) { Image(nsImage: image).resizable().scaledToFill() }
             else {
-                VStack(spacing: 8) {
-                    Image(systemName: asset.kind == "video" ? "film" : "waveform").font(.largeTitle).foregroundStyle(Theme.accent)
-                    Text(asset.prompt).font(.caption).lineLimit(3).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                }.padding(12)
+                Image(systemName: asset.kind == "video" ? "film" : "waveform").font(.largeTitle).foregroundStyle(Theme.accent)
             }
         }
         .frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isSelected ? Theme.accent : .clear, lineWidth: 3))
-        .draggable(asset.url)
-        .accessibilityElement().accessibilityLabel("\(asset.kind): \(asset.prompt)").accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -83,31 +96,47 @@ private struct AssetBar: View {
     var close: () -> Void
     @State private var change = ""
     @State private var busy = false
+    @State private var player: AVPlayer?
+    @State private var doomed: Asset?
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Divider()
             HStack(alignment: .top, spacing: 14) {
-                if asset.kind != "image" { VideoPlayer(player: AVPlayer(url: asset.url)).frame(width: 260, height: 150).clipShape(RoundedRectangle(cornerRadius: 8)) }
+                if asset.kind != "image" { VideoPlayer(player: player).frame(width: 260, height: 150).clipShape(RoundedRectangle(cornerRadius: 8)) }
                 VStack(alignment: .leading, spacing: 8) {
                     Text(asset.prompt).lineLimit(3).textSelection(.enabled)
-                    Text(studio.modelName(asset.model)).font(.caption).foregroundStyle(.secondary)
+                    Text(studio.modelName(asset.model)).font(.caption).foregroundStyle(Theme.quiet)
                     if asset.kind == "image" {
                         HStack {
-                            TextField("Describe a change", text: $change).frame(maxWidth: 280)
+                            TextField("Describe a change", text: $change).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                             Button("Edit") { work("media.edit", ["prompt": .string(change)]) }.disabled(change.isEmpty)
+                        }.disabled(busy)
+                        HStack {
                             Button("Upscale 2x") { work("media.upscale", ["scale": 2]) }
                             Button("Remove background") { work("media.cutout", [:]) }
                             if busy { ProgressView().controlSize(.small) }
                         }.disabled(busy)
-                        Text("Each of these is a paid API call.").font(.caption).foregroundStyle(.secondary)
+                        Text("Each of these is a paid API call.").font(.caption).foregroundStyle(Theme.quiet)
                     }
                 }
                 Spacer()
-                Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }
-                Button("Delete", systemImage: "trash") { studio.act { bridge in try await bridge.run("media.delete", ["id": .string(asset.id)]); studio.assets = try await bridge.call("media.list"); close() } }
-                Button("Close", systemImage: "xmark", action: close)
-            }.labelStyle(.iconOnly).padding(.horizontal, 16).padding(.bottom, 14)
-        }.background(.bar)
+                Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }.quietIcon("Show in Finder")
+                Button("Delete", systemImage: "trash") { doomed = asset }.quietIcon("Delete")
+                Button("Close", systemImage: "xmark", action: close).quietIcon("Close")
+            }.padding(.horizontal, 16).padding(.bottom, 14)
+        }
+        .background(.bar)
+        // Made once, so that playing goes on when something else on screen changes.
+        .onAppear { if asset.kind != "image" { player = AVPlayer(url: asset.url) } }
+        .onDisappear { player?.pause() }
+        .confirmDelete($doomed, name: { String($0.prompt.prefix(60)) }) { delete($0) }
+    }
+    private func delete(_ asset: Asset) {
+        studio.act { bridge in
+            try await bridge.run("media.delete", ["id": .string(asset.id)])
+            studio.assets = try await bridge.call("media.list")
+            close()
+        }
     }
     private func work(_ command: String, _ extra: [String: JSONValue]) {
         busy = true
@@ -149,11 +178,11 @@ private struct MediaForm: View {
             Picker("Model", selection: Binding(get: { chosen?.id ?? "" }, set: { model = $0; shape = ""; length = ""; quality = ""; voice = "" })) {
                 ForEach(studio.models(tool.modelKind)) { Text($0.title).tag($0.id) }
             }
-            Text(chosen?.priceLine ?? "A paid API call. No price is listed for this model.").font(.caption).foregroundStyle(.secondary)
+            Text(chosen?.priceLine ?? "A paid API call. No price is listed for this model.").font(.caption).foregroundStyle(Theme.quiet)
             switch tool {
             case .image:
                 PromptBox(text: $prompt, placeholder: "Describe the image", minHeight: 110)
-                TextField("Leave out", text: $avoid)
+                TextField("Leave out", text: $avoid, prompt: Text("Things to leave out")).textFieldStyle(.roundedBorder)
                 choice("Shape", chosen?.aspectRatios ?? [], $shape)
                 Stepper("\(count) \(count == 1 ? "image" : "images")", value: $count, in: 1...4)
                 Toggle("Blur adult content", isOn: $safe)
@@ -167,7 +196,7 @@ private struct MediaForm: View {
                 go("Get the price") { try await askPrice($0) }
             case .music:
                 PromptBox(text: $prompt, placeholder: "Describe the music", minHeight: 110)
-                TextField("Length in seconds", text: $length)
+                TextField("Length in seconds", text: $length).textFieldStyle(.roundedBorder)
                 go("Get the price") { try await askPrice($0) }
             case .speech:
                 PromptBox(text: $prompt, placeholder: "Text to say", minHeight: 140)
@@ -177,7 +206,7 @@ private struct MediaForm: View {
                 Button("Choose a recording…") { picking = true }.disabled(busy || chosen == nil)
                 if !transcript.isEmpty { ScrollView { Text(transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 360).card() }
             }
-            if busy { HStack { ProgressView().controlSize(.small); Text("Waiting for Venice").foregroundStyle(.secondary) } }
+            if busy { HStack { ProgressView().controlSize(.small); Text("Waiting for Venice").foregroundStyle(Theme.quiet) } }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.audio, .movie]) { if case .success(let url) = $0 { transcribe(url) } }
         .alert("Make this for \(quote.map(Format.usd) ?? "")?", isPresented: $confirming) {
@@ -190,7 +219,7 @@ private struct MediaForm: View {
         if !options.isEmpty { Picker(title, selection: selection) { Text("Model's choice").tag(""); ForEach(options, id: \.self) { Text($0).tag($0) } } }
     }
     private func go(_ title: String, _ work: @escaping @MainActor (CoreBridge) async throws -> Void) -> some View {
-        Button { run(work) } label: { Text(title).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(busy || prompt.isEmpty || chosen == nil)
+        Button { run(work) } label: { Text(title).frame(maxWidth: .infinity) }.primaryAction().controlSize(.large).disabled(busy || prompt.isEmpty || chosen == nil)
     }
     private func run(_ work: @escaping @MainActor (CoreBridge) async throws -> Void) {
         busy = true

@@ -9,6 +9,7 @@ public struct VincennesApp: App {
 
     @MainActor static func makeStudio() -> Studio {
         let practice = CommandLine.arguments.contains("--practice")
+        if practice, CommandLine.arguments.contains("--tour") { Tour.prepare() }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let folder = support.appendingPathComponent(practice ? "Vincennes Practice" : "Vincennes", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -54,6 +55,8 @@ struct StudioCommands: Commands {
         CommandGroup(after: .textEditing) { Button("Find on Page") { studio.site.findOpen.toggle() }.keyboardShortcut("f").disabled(studio.section != .site) }
         CommandGroup(after: .sidebar) {
             Button(studio.panelOpen ? "Hide Studio Panel" : "Show Studio Panel") { withAnimation(.snappy) { studio.panelOpen.toggle() } }.keyboardShortcut("j").disabled(studio.section != .site)
+            Button(studio.panelDocked ? "Float Studio Panel Over the Page" : "Dock Studio Panel Beside the Page") { withAnimation(.snappy) { studio.panelDocked.toggle(); studio.panelOpen = true } }
+                .keyboardShortcut("j", modifiers: [.command, .option]).disabled(studio.section != .site)
             Divider()
             Button("Reload Page") { studio.site.current?.reload() }.keyboardShortcut("r").disabled(studio.section != .site)
             Button("Zoom In") { zoom(1.1) }.keyboardShortcut("+")

@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 
 public struct RootView: View {
@@ -20,15 +21,17 @@ public struct RootView: View {
             }
             .frame(minWidth: 760, minHeight: 520)
             .navigationTitle(studio.section.title)
-            .toolbar(studio.section == .site ? .hidden : .automatic, for: .windowToolbar)
         }
         .environment(studio)
         .tint(Theme.accent)
-        .overlay(alignment: .top) { NoticeView().environment(studio) }
+        .overlay(alignment: .top) { NoticeView().environment(studio).animation(.snappy, value: studio.notice) }
         .overlay { if studio.paletteOpen { CommandPalette().environment(studio) } }
         .sheet(isPresented: $studio.settingsOpen) { SettingsView().environment(studio).tint(Theme.accent) }
         .task { await studio.start() }
         .onAppear(perform: watchClipboard)
+        .onChange(of: studio.notice) {
+            if let notice = studio.notice { AccessibilityNotification.Announcement([notice.text, notice.hint].compactMap { $0 }.joined(separator: " ")).post() }
+        }
     }
 
     private func watchClipboard() {
@@ -58,17 +61,20 @@ struct Sidebar: View {
                 Label(place.title, systemImage: place.symbol).badge(badge(place)).tag(place)
             }
         }
-        .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 260)
+        .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 220)
         .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 if studio.isPractice {
                     Label("Practice mode: answers are made up", systemImage: "theatermasks").font(.caption).foregroundStyle(Theme.accent).fixedSize(horizontal: false, vertical: true)
                 }
                 if studio.hasKey {
-                    HStack { Text("API today"); Spacer(); Text("\(Format.usd(studio.spend.usd)) of \(Format.usd(studio.settings.dailyLimitUsd))").monospacedDigit() }.font(.caption).foregroundStyle(.secondary)
+                    HStack { Text("API today"); Spacer(); Text("\(Format.usd(studio.spend.usd)) of \(Format.usd(studio.settings.dailyLimitUsd))").monospacedDigit() }.font(.caption).foregroundStyle(Theme.quiet)
                     ProgressView(value: min(studio.spend.usd, studio.settings.dailyLimitUsd), total: max(studio.settings.dailyLimitUsd, 0.01)).controlSize(.small)
+                        .accessibilityLabel("API spending today")
                 }
-                Button("Settings", systemImage: "gearshape") { studio.settingsOpen = true }.buttonStyle(.plain)
+                Button { studio.settingsOpen = true } label: {
+                    Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Settings (⌘,)")
             }.padding(14)
         }
     }
@@ -90,9 +96,9 @@ private struct NoticeView: View {
                 Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").foregroundStyle(notice.isError ? Theme.warn : Theme.good)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(notice.text).fontWeight(.medium)
-                    if let hint = notice.hint { Text(hint).font(.callout).foregroundStyle(.secondary) }
+                    if let hint = notice.hint { Text(hint).font(.callout).foregroundStyle(Theme.quiet) }
                 }.fixedSize(horizontal: false, vertical: true)
-                Button("Dismiss", systemImage: "xmark") { studio.notice = nil }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                Button("Dismiss", systemImage: "xmark") { studio.notice = nil }.quietIcon("Dismiss")
             }
             .padding(14).frame(maxWidth: 520).floatingSurface(radius: 16).padding(.top, 14)
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -112,16 +118,16 @@ struct CommandPalette: View {
     private struct Item: Identifiable { var id: String; var title: String; var detail: String; var symbol: String; var run: @MainActor () -> Void }
 
     private var items: [Item] {
-        var list = Place.allCases.map { place in Item(id: place.rawValue, title: place.title, detail: "Go to", symbol: place.symbol) { studio.section = place } }
+        var list = Place.allCases.map { place in Item(id: place.rawValue, title: place.title, detail: "⌘\(place.shortcut.character)", symbol: place.symbol) { studio.section = place } }
         list += [
-            Item(id: "new-chat", title: "New API chat", detail: "Chats", symbol: "square.and.pencil") { studio.chat = nil; studio.section = .chats },
-            Item(id: "new-run", title: "New run", detail: "Orchestrate", symbol: "plus") { studio.run = nil; studio.newRunOpen = true; studio.section = .runs },
+            Item(id: "new-chat", title: "New API chat", detail: "⌘N", symbol: "square.and.pencil") { studio.chat = nil; studio.section = .chats },
+            Item(id: "new-run", title: "New run", detail: "⇧⌘N", symbol: "plus") { studio.run = nil; studio.newRunOpen = true; studio.section = .runs },
             Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.panelOpen = true },
-            Item(id: "tab", title: "New Venice tab", detail: "Venice", symbol: "plus.square.on.square") { studio.section = .site; studio.site.open() },
+            Item(id: "tab", title: "New Venice tab", detail: "⌘T", symbol: "plus.square.on.square") { studio.section = .site; studio.site.open() },
             Item(id: "clip", title: "Test the code on the clipboard", detail: "Artifact Lab", symbol: "testtube.2") {
                 if let text = NSPasteboard.general.string(forType: .string) { studio.labFromText(text, source: ["type": "manual"], inPanel: false) }
             },
-            Item(id: "settings", title: "Settings", detail: "", symbol: "gearshape") { studio.settingsOpen = true },
+            Item(id: "settings", title: "Settings", detail: "⌘,", symbol: "gearshape") { studio.settingsOpen = true },
         ]
         if !query.isEmpty { list = list.filter { $0.title.localizedCaseInsensitiveContains(query) } }
         return list + hits.map { hit in
@@ -147,23 +153,27 @@ struct CommandPalette: View {
                     .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
                     .onKeyPress(.escape) { close(); return .handled }
                 Divider()
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(Array(shown.enumerated()), id: \.element.id) { position, item in
-                            Button { choose(item) } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: item.symbol).frame(width: 20).foregroundStyle(Theme.accent)
-                                    Text(item.title).lineLimit(1)
-                                    Spacer()
-                                    Text(item.detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 240, alignment: .trailing)
-                                }.padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(position == index ? Theme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if shown.isEmpty { Text("Nothing matches “\(query)”.").foregroundStyle(.secondary).padding(20) }
-                    }.padding(8)
-                }.frame(maxHeight: 400)
-            }.frame(width: 600).floatingSurface().padding(.top, 90)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { position, item in
+                                Button { choose(item) } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: item.symbol).frame(width: 20).foregroundStyle(Theme.accent)
+                                        Text(item.title).lineLimit(1)
+                                        Spacer()
+                                        Text(item.detail).font(.callout).foregroundStyle(Theme.quiet).lineLimit(1).frame(maxWidth: 240, alignment: .trailing)
+                                    }.padding(.horizontal, 12).padding(.vertical, 8)
+                                        .background(position == index ? Theme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityAddTraits(position == index ? .isSelected : [])
+                            }
+                            if shown.isEmpty { Text("Nothing matches “\(query)”.").foregroundStyle(Theme.quiet).padding(20) }
+                        }.padding(8)
+                    }
+                    .frame(maxHeight: 400)
+                    .onChange(of: index) { if shown.indices.contains(index) { proxy.scrollTo(shown[index].id) } }
+                }
+            }.frame(width: 600).floatingSurface().padding(.top, 70)
         }
         .onAppear { focused = true }
         .task(id: query) {

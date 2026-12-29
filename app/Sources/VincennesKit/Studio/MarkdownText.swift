@@ -29,11 +29,11 @@ struct MarkdownText: View {
         case .paragraph(let text): inline(text).lineSpacing(3)
         case .item(let depth, let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).foregroundStyle(.secondary).monospacedDigit()
+                Text(marker).foregroundStyle(Theme.quiet).monospacedDigit()
                 inline(text).lineSpacing(3)
             }.padding(.leading, CGFloat(depth) * 18)
         case .quote(let text):
-            inline(text).foregroundStyle(.secondary).padding(.leading, 12)
+            inline(text).foregroundStyle(Theme.quiet).padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 3) }
         case .code(let language, let code): CodeCard(language: language, code: code, onTest: onCode.map { action in { action(language, code) } })
         case .rule: Divider()
@@ -140,14 +140,20 @@ struct CodeCard: View {
     var code: String
     var onTest: (() -> Void)?
     @State private var copied = false
+    @State private var expanded = false
+    private static let preview = 14
 
     static let runnable: Set<String> = ["html", "jsx", "tsx", "react", "svg", "javascript", "js", "css", "markdown", "md", "json", "typescript", "ts"]
 
     var body: some View {
         let name = language.split(separator: " ").first.map(String.init)?.lowercased() ?? ""
+        let whole = code.count > 40_000 ? String(code.prefix(40_000)) + "\n…" : code
+        let lines = whole.components(separatedBy: "\n")
+        // A few lines more than the preview would save nothing.
+        let long = lines.count > Self.preview + 4
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Text(name.isEmpty ? "Code" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(name.isEmpty ? "Code" : name).font(.caption.weight(.semibold)).foregroundStyle(Theme.quiet)
                 Spacer()
                 if let onTest, Self.runnable.contains(name) {
                     Button("Test in Lab", systemImage: "testtube.2", action: onTest)
@@ -163,10 +169,14 @@ struct CodeCard: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             Divider()
             ScrollView(.horizontal) {
-                Text(code.count > 40_000 ? String(code.prefix(40_000)) + "\n…" : code)
-                    .font(.system(size: 12, design: .monospaced)).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                Text(long && !expanded ? lines.prefix(Self.preview).joined(separator: "\n") : whole)
+                    .font(.system(size: 12, design: .monospaced)).fixedSize().padding(12)
             }
-            .frame(maxHeight: 340)
+            if long {
+                Divider()
+                Button(expanded ? "Show less" : "Show all \(lines.count) lines") { expanded.toggle() }
+                    .buttonStyle(.borderless).controlSize(.small).padding(.horizontal, 12).padding(.vertical, 7)
+            }
         }
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline))

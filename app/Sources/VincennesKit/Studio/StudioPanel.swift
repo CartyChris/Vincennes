@@ -6,15 +6,22 @@ struct StudioPanel: View {
     var body: some View {
         @Bindable var studio = studio
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            VStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("Studio").font(.headline)
+                    Spacer()
+                    Button { withAnimation(.snappy) { studio.panelDocked.toggle() } } label: {
+                        Label(studio.panelDocked ? "Float" : "Dock", systemImage: studio.panelDocked ? "macwindow.on.rectangle" : "sidebar.trailing")
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help(studio.panelDocked ? "Float the panel over the page (⌥⌘J)" : "Dock the panel beside the page (⌥⌘J)")
+                    .accessibilityLabel(studio.panelDocked ? "Float the panel over the page" : "Dock the panel beside the page")
+                    Button("Hide panel", systemImage: "xmark") { withAnimation(.snappy) { studio.panelOpen = false } }.quietIcon("Hide the panel (⌘J)")
+                }
                 Picker("Panel", selection: $studio.panelTab) { ForEach(PanelTab.allCases) { Text($0.title).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden()
-                Button(studio.panelDocked ? "Float over the site" : "Dock beside the site", systemImage: studio.panelDocked ? "rectangle.on.rectangle" : "sidebar.trailing") {
-                    withAnimation(.snappy) { studio.panelDocked.toggle() }
-                }
-                Button("Hide panel", systemImage: "xmark") { withAnimation(.snappy) { studio.panelOpen = false } }
             }
-            .labelStyle(.iconOnly).buttonStyle(.borderless).padding(12)
+            .padding(.horizontal, 14).padding(.vertical, 12)
             Divider()
             switch studio.panelTab {
             case .compose: ComposePanel()
@@ -49,13 +56,14 @@ private struct ComposePanel: View {
                 }
                 PromptBox(text: $studio.draft, placeholder: "Write a prompt", minHeight: 150, maxHeight: 340)
                 Button { studio.paste(studio.draft) } label: { Label("Paste into Venice", systemImage: "arrow.left.to.line").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers: .command)
+                    .primaryAction().controlSize(.large).help("Paste into Venice (⌘Return)").keyboardShortcut(.return, modifiers: .command)
                     .disabled(studio.draft.isEmpty)
-                Text("Goes in the message box you last clicked. You press Send, on your Venice account and plan.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("Click Venice's message box first. You press Send there, on your Venice account and plan.")
+                    .font(.callout).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
                 Divider()
-                Button { runWithAPI() } label: { Label("Send through the API instead", systemImage: "bolt.horizontal") }.disabled(studio.draft.isEmpty)
-                Text("Opens a chat in Vincennes. It uses your API key and Venice bills it separately.").font(.caption).foregroundStyle(.secondary)
+                Button { runWithAPI() } label: { Label("Send through the API instead", systemImage: "paperplane") }.disabled(studio.draft.isEmpty)
+                Text(studio.hasKey ? "Opens a chat in Vincennes. It uses your API key and Venice bills it separately." : "This needs a Venice API key, which you can add in Settings.")
+                    .font(.callout).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
             }.padding(14)
         }
     }
@@ -99,7 +107,7 @@ private struct RelayPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Work through a job in your own Venice chat").font(.headline)
             Text("Vincennes writes each message, tests the code that comes back, and writes the fix. You press Send and Copy, because Venice asks that people use its site themselves.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.callout).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
             Picker("Job", selection: $building) { Text("Build and test").tag(true); Text("List of steps").tag(false) }.pickerStyle(.segmented).labelsHidden()
             if building { PromptBox(text: $goal, placeholder: "What should Venice build?", minHeight: 110) }
             else {
@@ -110,7 +118,7 @@ private struct RelayPanel: View {
                 if building { studio.startRelay(goal: goal) }
                 else { studio.startRelay(steps: steps.filter { !$0.isEmpty }, goal: "Steps") }
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .primaryAction().controlSize(.large)
             .disabled(building ? goal.isEmpty : steps.allSatisfy(\.isEmpty))
         }
     }
@@ -119,35 +127,35 @@ private struct RelayPanel: View {
         HStack {
             Text(relay.goal).font(.headline).lineLimit(3)
             Spacer()
-            Button("End", role: .destructive) { studio.endRelay() }.buttonStyle(.borderless)
+            Button("End") { studio.endRelay() }.buttonStyle(.bordered).controlSize(.small).help("End this relay. Your Venice chat stays as it is.")
         }
-        ForEach(Array(relay.steps.enumerated()), id: \.offset) { index, step in
+        if relay.steps.count > 1 { ForEach(Array(relay.steps.enumerated()), id: \.offset) { index, step in
             HStack(alignment: .top, spacing: 10) {
                 StatusDot(status: index < relay.step || relay.state == "done" ? "done" : index == relay.step ? "waiting" : "idle")
                 Text(step.title).fontWeight(index == relay.step && relay.state != "done" ? .semibold : .regular)
-            }
-        }
+            }.accessibilityElement(children: .combine)
+        } }
         Divider()
         switch relay.state {
         case "ready":
             if let step = relay.currentStep {
-                ScrollView { Text(step.prompt).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 200).card(padding: 10)
+                ScrollView { Text(step.prompt).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 220).card(padding: 10)
             }
-            Text("Click Venice's message box first.").font(.callout).foregroundStyle(.secondary)
+            Text("Click Venice's message box, then paste. You press Send.").font(.callout).foregroundStyle(Theme.quiet)
             Button { studio.pasteRelayStep() } label: { Label("Paste this message", systemImage: "arrow.left.to.line").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .primaryAction().controlSize(.large)
         case "waiting_copy":
             Label("Press Send in Venice. When it has answered, copy \(relay.kind == "build" ? "the code" : "the answer").", systemImage: "doc.on.doc")
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Vincennes offers to pick the copy up at the bottom of the window.").font(.callout).foregroundStyle(.secondary)
-            HStack {
+            Text("Vincennes then offers to use the copy, at the top of the page.").font(.callout).foregroundStyle(Theme.quiet)
+            VStack(alignment: .leading, spacing: 8) {
                 Button("Use what's on the clipboard") { if let text = NSPasteboard.general.string(forType: .string) { studio.captureForRelay(text) } }
                 Button("Paste again") { studio.pasteRelayStep() }
             }
         case "testing":
             HStack { ProgressView().controlSize(.small); Text("Testing what Venice wrote") }
         default:
-            Label(relay.kind == "build" ? "Every check passed" : "All messages are done", systemImage: "checkmark.seal.fill").foregroundStyle(Theme.good).font(.headline)
+            Label(relay.kind == "build" ? "Every check passed" : "All messages are done", systemImage: "checkmark.seal.fill").font(.headline)
             HStack {
                 if let id = relay.artifact { Button("Open in Lab") { studio.openArtifact(id) } }
                 Button("Start another") { studio.relay = nil }
@@ -164,11 +172,11 @@ private struct LabPanel: View {
                 HStack {
                     Text(artifact.title).font(.headline).lineLimit(1)
                     Spacer()
-                    Button("Open full Lab", systemImage: "arrow.up.left.and.arrow.down.right") { studio.section = .lab }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                }.padding(12)
-                LabPreview(artifact: artifact, version: artifact.current, width: nil).id("\(artifact.id)-\(artifact.current)").frame(minHeight: 220)
+                    Button("Open full Lab", systemImage: "arrow.up.left.and.arrow.down.right") { studio.section = .lab }.quietIcon("Open in the full Lab (⌘4)")
+                }.padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 6)
+                LabPreview(artifact: artifact, version: artifact.current, width: nil).id("\(artifact.id)-\(artifact.current)").frame(minHeight: 180)
                 Divider()
-                ScrollView { VerdictView(artifact: artifact, version: artifact.current).padding(12) }.frame(maxHeight: 260)
+                ScrollView { VerdictView(artifact: artifact, version: artifact.current, compact: true).padding(14) }.frame(maxHeight: 210)
             }
         } else {
             EmptyState(symbol: "testtube.2", title: "Nothing in the Lab yet", text: "Copy code from Venice's answer and press Test in Lab, or paste some here.") {

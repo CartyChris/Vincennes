@@ -62,7 +62,8 @@ public final class Studio {
 
     public var section: Place = .site
     var panelOpen = true
-    var panelDocked = false
+    /// Beside the page, so that nothing on the site is covered. Otherwise the panel floats over it.
+    var panelDocked = true
     var panelTab: PanelTab = .compose
     var paletteOpen = false
     var settingsOpen = false
