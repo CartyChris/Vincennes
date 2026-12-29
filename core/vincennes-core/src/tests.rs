@@ -980,6 +980,27 @@ fn a_deleted_run_stays_deleted() {
 }
 
 #[test]
+fn a_deleted_run_is_gone_at_once() {
+    let rig = Rig::new();
+    let id = rig.ok("run.start", json!({"spec": {"type": "agent", "goal": "Say hello", "model": "slow"}}))["id"].clone();
+    rig.wait(|e| e["event"] == "run.delta");
+    // The worker holds the handle until it has wound down.
+    let worker = Arc::downgrade(&lock(&rig.inner().runs)[id.as_str().unwrap()]);
+    let gone = || {
+        assert_eq!(rig.err("run.get", json!({"id": id}))["code"], "not_found");
+        assert_eq!(rig.ok("run.list", json!({})), json!([]));
+    };
+    rig.ok("run.delete", json!({"id": id}));
+    gone();
+    let end = Instant::now() + Duration::from_secs(10);
+    while worker.strong_count() > 0 {
+        assert!(Instant::now() < end, "the run did not stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    gone();
+}
+
+#[test]
 fn crews_hand_over_their_work() {
     let rig = Rig::new();
     let member = |name: &str| json!({"name": name, "role": "helper", "model": "practice-small", "tools": []});

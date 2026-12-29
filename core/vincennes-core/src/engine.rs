@@ -1016,7 +1016,8 @@ impl Inner {
     }
 
     pub fn run_delete(&self, id: &str) -> Result<()> {
-        let live = lock(&self.runs).get(id).cloned();
+        // Out of the table at once, so that the run is gone even while its worker winds down.
+        let live = lock(&self.runs).remove(id);
         let Some(handle) = live else { return self.store.delete_doc("run", id) };
         handle.cancel.cancel();
         // Holding the run keeps a last save from bringing it back.
