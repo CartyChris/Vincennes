@@ -1,0 +1,4 @@
+module CVincennes {
+    header "vincennes.h"
+    export *
+}

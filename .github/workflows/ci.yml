@@ -30,3 +30,33 @@ jobs:
       - uses: actions/checkout@v5
       - run: npm ci --ignore-scripts && npm test && npx playwright install webkit chromium && npm run test:browser
         working-directory: lab/tests
+  mac:
+    name: Mac app
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && xcodebuild -version && swift --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            core/target
+          key: core-mac-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs') }}
+          restore-keys: core-mac-
+      - run: scripts/core.sh
+      - run: swift build --package-path app --build-tests
+      - run: swift test --package-path app --skip-build
+      - run: scripts/bundle.sh
+        env: { BUILD_NUMBER: "${{ github.run_number }}" }
+      - run: scripts/tour.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Vincennes
+          path: |
+            dist/Vincennes.zip
+            dist/Vincennes.zip.sha256
+            dist/shots
+            dist/tour.*
+          if-no-files-found: warn

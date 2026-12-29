@@ -1,0 +1,3 @@
+import VincennesKit
+
+VincennesApp.main()

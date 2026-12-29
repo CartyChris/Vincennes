@@ -175,6 +175,7 @@ impl Inner {
         } else {
             artifacts::guess_entry(&files).ok_or_else(|| CoreError::invalid("This version has no files."))?
         };
+        let cdn_hosts = if network == Network::Cdn { labserve::CDN_HOSTS } else { &[] };
         let session = self.lab.open(LabDoc { title: artifact.title, kind, entry, files, network })?;
         let mut sessions = lock(&self.lab_sessions);
         sessions.push_back((session.clone(), id.to_owned(), number));
@@ -182,7 +183,7 @@ impl Inner {
         while sessions.len() > 64 {
             sessions.pop_front();
         }
-        Ok(json!({"session": session, "url": format!("{SCHEME}://{session}/"), "network": network}))
+        Ok(json!({"session": session, "url": format!("{SCHEME}://{session}/"), "network": network, "cdn_hosts": cdn_hosts}))
     }
 
     fn lab_report(&self, session: &str, raw: &Value) -> Result<Verdict> {
@@ -621,6 +622,10 @@ fn dispatch(core: &Arc<Inner>, Request { cmd, args: a, op }: Request) -> Result<
             let html = artifacts::export_html(&artifact.title, artifact.kind, &artifact.entry, &files)?;
             Ok(json!({"html": html, "filename": artifacts::file_name(&artifact.title)}))
         }
+        "lab.scripts" => Ok(json!({
+            "collector": include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/collector.js")),
+            "tester": include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/tester.js")),
+        })),
         "lab.open" => {
             #[derive(Deserialize)]
             struct A {

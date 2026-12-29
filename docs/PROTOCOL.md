@@ -76,7 +76,7 @@ Events: `chat.delta {chat, message, text?, reasoning?}` (coalesced to at most 30
 When an assistant message finishes, its runnable code blocks become artifacts (see below) with source `{type:"chat", chat, message}`.
 
 ### Runs
-`run.start {spec}` returns `Run`. Other commands: `run.list` gives `[RunSummary]`, `run.get {id}` gives `Run`, `run.cancel {id}`, `run.delete {id}`, `run.approve {run, approval, decision: "once"|"always_this_run"|"deny"}`.
+`run.start {spec}` returns `Run`. Other commands: `run.list` gives `[RunSummary]`, `run.get {id}` gives `Run`, `run.cancel {id}`, `run.delete {id}` and `run.approve {run, approval, decision: "once"|"always_this_run"|"deny"}` each give `{}`.
 
 `Spec` is one of
 - `{type:"arena", prompt, system?, models:[2..6], judge_model?}`: same prompt to every model at once. With a judge, answers are shown to it unlabelled and in shuffled order.
@@ -110,7 +110,8 @@ Events: `run.updated {run: Run}` on structural change (at most 10 a second, last
 | `artifact.restore` | `{id, version}` | `Artifact` |
 | `artifact.diff` | `{id, a, b}` | `[{path, unified}]` |
 | `artifact.export_html` | `{id, version?}` | `{html, filename}` self-contained |
-| `lab.open` | `{artifact, version?, network?}` | `{session, url, network}` |
+| `lab.scripts` | | `{collector, tester}`: the texts of `lab/collector.js` and `lab/tester.js` |
+| `lab.open` | `{artifact, version?, network?}` | `{session, url, network, cdn_hosts: [string]}`: the hosts the page may load from when `network` is `"cdn"`, else empty |
 | `lab.close` | `{session}` | `{}` |
 | `lab.report` | `{session, raw: RawReport}` | `Verdict`, stored on the version |
 | `lab.repair_prompt` | `{artifact, version?}` | `{text}` |
@@ -132,7 +133,7 @@ The core prepares prompts. The person pastes, presses Send on Venice's page and 
 | `relay.capture` | `{id, text}` | `Relay`: takes the copied answer; for `build`, makes or updates the artifact |
 | `relay.tested` | `{id, verdict}` | `Relay`: finishes or prepares the repair prompt |
 
-`Relay`: `{id, kind, goal, state:"ready"|"waiting_copy"|"testing"|"done", step, steps:[{title, prompt, answer?}], artifact?, round}`
+`Relay`: `{id, kind, goal, state:"ready"|"waiting_copy"|"testing"|"done", step, steps:[{title, prompt, answer?}], artifact?, round, created_at}`
 
 ### Media
 All async. Money is spent only after the shell has shown the price and the person confirmed (`confirmed_usd` must be at least the quote, else `limit`).
@@ -153,7 +154,7 @@ Not async: `media.list {kind?}` gives `[Asset]`, `media.delete {id}`, `job.list`
 
 ### Characters, prompts, search
 `characters.search {query?, limit?}` **async** gives `[{slug, name, description, tags}]`.
-`prompt.list`, `prompt.save {id?, title, body, tags?}`, `prompt.delete {id}`; `Prompt`: `{id, title, body, tags, variables, builtin}`. Variables look like `{{name}}`. `prompt.fill {body, values}` gives `{text, missing}`.
+`prompt.list`, `prompt.save {id?, title, body, tags?}`, `prompt.delete {id}`; `Prompt`: `{id, title, body, tags, variables, builtin, created_at}`; `created_at` is empty for a built-in prompt. Variables look like `{{name}}`. `prompt.fill {body, values}` gives `{text, missing}`.
 `search {query}` gives `[{type:"chat"|"artifact"|"run"|"prompt", id, title, snippet}]`.
 
 ### Navigation policy

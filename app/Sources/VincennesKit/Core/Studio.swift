@@ -1,0 +1,513 @@
+import AppKit
+import Observation
+import SwiftUI
+
+public enum Place: String, CaseIterable, Identifiable, Sendable {
+    case site, chats, runs, lab, media, library
+    public var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .site: "Venice"
+        case .chats: "Chats"
+        case .runs: "Orchestrate"
+        case .lab: "Artifact Lab"
+        case .media: "Media"
+        case .library: "Prompts"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .site: "globe"
+        case .chats: "bubble.left.and.bubble.right"
+        case .runs: "point.3.connected.trianglepath.dotted"
+        case .lab: "testtube.2"
+        case .media: "photo.on.rectangle.angled"
+        case .library: "text.book.closed"
+        }
+    }
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
+}
+
+public enum PanelTab: String, CaseIterable, Identifiable, Sendable {
+    case compose, relay, lab
+    public var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .compose: "Compose"
+        case .relay: "Relay"
+        case .lab: "Lab"
+        }
+    }
+}
+
+struct Notice: Identifiable, Equatable {
+    var id = UUID()
+    var text: String
+    var hint: String?
+    var isError = false
+}
+
+/// State shared by every window part. All changes happen on the main thread.
+@MainActor @Observable
+public final class Studio {
+    public let bridge: CoreBridge?
+    let site: SiteController
+    let clipboard = ClipboardWatcher()
+
+    var info: AppInfo?
+    var settings = StudioSettings()
+    var hasKey = false
+    var spend = Spend()
+    var models: [Model] = []
+
+    public var section: Place = .site
+    var panelOpen = true
+    var panelDocked = false
+    var panelTab: PanelTab = .compose
+    var paletteOpen = false
+    var settingsOpen = false
+    var notice: Notice?
+
+    var draft = ""
+
+    var chats: [ChatSummary] = []
+    var chat: Chat?
+    var runs: [RunSummary] = []
+    var run: Run?
+    var newRunOpen = false
+    var artifacts: [Artifact] = []
+    var artifact: Artifact?
+    var testing: Set<String> = []
+    var relay: Relay?
+    var assets: [Asset] = []
+    var jobs: [Job] = []
+    var prompts: [Prompt] = []
+
+    private(set) var scripts: LabScripts?
+    private var noticeTask: Task<Void, Never>?
+
+    public var isPractice: Bool { info?.practice ?? false }
+
+    public init(bridge: CoreBridge?, practice: Bool = false) {
+        self.bridge = bridge
+        self.site = SiteController(store: practice ? .temporary : .persistent, decide: SitePolicy(bridge: bridge).decide)
+        site.practicePage = practice ? PracticeSite.html : nil
+        site.onNotice = { [weak self] text, hint in self?.say(text, hint: hint) }
+        site.onOpenInLab = { [weak self] url in self?.importFile(url) }
+        bridge?.onEvent = { [weak self] name, data in self?.handle(name, data) }
+    }
+
+    public func start() async {
+        guard let bridge else {
+            say(CoreFailure.unavailable.message, hint: CoreFailure.unavailable.hint, isError: true)
+            return
+        }
+        do {
+            info = try await bridge.call("app.info")
+            settings = try await bridge.call("settings.get")
+            scripts = try await bridge.call("lab.scripts")
+            hasKey = (try await bridge.call("key.status") as KeyStatus).present
+            try await reloadLists()
+        } catch { fail(error) }
+        if hasKey { await refreshModels(quietly: true) }
+        if let home = URL(string: settings.homeUrl) { site.home = home }
+    }
+
+    func reloadLists() async throws {
+        guard let bridge else { return }
+        models = try await bridge.call("models.list")
+        chats = try await bridge.call("chat.list")
+        runs = try await bridge.call("run.list")
+        artifacts = try await bridge.call("artifact.list")
+        assets = try await bridge.call("media.list")
+        jobs = try await bridge.call("job.list")
+        prompts = try await bridge.call("prompt.list")
+        spend = try await bridge.call("spend.today")
+        let relays: [Relay] = try await bridge.call("relay.list")
+        relay = relays.first { $0.state != "done" }
+    }
+
+    // MARK: Messages to the person
+
+    func say(_ text: String, hint: String? = nil, isError: Bool = false) {
+        notice = Notice(text: text, hint: hint, isError: isError)
+        noticeTask?.cancel()
+        let seconds: UInt64 = isError ? 9 : 5
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    func fail(_ error: Error) {
+        if error is CancellationError { return }
+        if let failure = error as? CoreFailure {
+            if failure.code == "cancelled" { return }
+            say(failure.message, hint: failure.hint, isError: true)
+            if failure.code == "no_key" { settingsOpen = true }
+        } else {
+            say(error.localizedDescription, isError: true)
+        }
+    }
+
+    /// Runs work for a button and shows any failure.
+    func act(_ work: @escaping @MainActor (CoreBridge) async throws -> Void) {
+        guard let bridge else { return fail(CoreFailure.unavailable) }
+        Task { do { try await work(bridge) } catch { fail(error) } }
+    }
+
+    // MARK: Events
+
+    private struct ChatDelta: Decodable { var chat: String; var message: String; var text: String?; var reasoning: String? }
+    private struct ChatChange: Decodable { var chat: String; var message: Message }
+    private struct RunChange: Decodable { var run: Run }
+    private struct RunDelta: Decodable { var run: String; var lane: String; var step: String; var text: String }
+    private struct LabRequest: Decodable { var request: String; var artifact: String; var version: Int }
+    private struct JobChange: Decodable { var job: Job }
+
+    private func handle(_ name: String, _ data: Data) {
+        let decoder = CoreBridge.decoder
+        switch name {
+        case "chat.delta":
+            guard let delta = try? decoder.decode(ChatDelta.self, from: data), chat?.id == delta.chat,
+                  let index = chat?.messages.lastIndex(where: { $0.id == delta.message }) else { return }
+            if let text = delta.text { chat?.messages[index].text += text }
+            if let reasoning = delta.reasoning { chat?.messages[index].reasoning += reasoning }
+        case "chat.message":
+            guard let change = try? decoder.decode(ChatChange.self, from: data) else { return }
+            if chat?.id == change.chat, let index = chat?.messages.lastIndex(where: { $0.id == change.message.id }) {
+                chat?.messages[index] = change.message
+            }
+            if change.message.status != "streaming" { refreshAfterSpending(artifacts: !change.message.artifacts.isEmpty) }
+        case "run.updated":
+            guard let change = try? decoder.decode(RunChange.self, from: data) else { return }
+            if run?.id == change.run.id { run = change.run }
+            if !change.run.isActive { refreshAfterSpending(artifacts: true) }
+            if let index = runs.firstIndex(where: { $0.id == change.run.id }) { runs[index].status = change.run.status }
+        case "run.delta":
+            guard let delta = try? decoder.decode(RunDelta.self, from: data), run?.id == delta.run,
+                  let lane = run?.lanes.firstIndex(where: { $0.id == delta.lane }),
+                  let step = run?.lanes[lane].steps.lastIndex(where: { $0.id == delta.step }) else { return }
+            run?.lanes[lane].steps[step].text += delta.text
+        case "lab.request":
+            guard let request = try? decoder.decode(LabRequest.self, from: data) else { return }
+            answerLab(request.request, artifact: request.artifact, version: request.version)
+        case "job.updated":
+            guard let change = try? decoder.decode(JobChange.self, from: data) else { return }
+            if let index = jobs.firstIndex(where: { $0.id == change.job.id }) { jobs[index] = change.job } else { jobs.insert(change.job, at: 0) }
+            if change.job.status == "done" { refreshAfterSpending(artifacts: false, media: true) }
+        default: break
+        }
+    }
+
+    private func refreshAfterSpending(artifacts alsoArtifacts: Bool, media: Bool = false) {
+        guard let bridge else { return }
+        Task {
+            spend = (try? await bridge.call("spend.today")) ?? spend
+            chats = (try? await bridge.call("chat.list")) ?? chats
+            runs = (try? await bridge.call("run.list")) ?? runs
+            if alsoArtifacts { await reloadArtifacts() }
+            if media { assets = (try? await bridge.call("media.list")) ?? assets }
+        }
+    }
+
+    // MARK: Models and key
+
+    func models(_ kind: String) -> [Model] { models.filter { $0.kind == kind && !$0.offline } }
+    func modelName(_ id: String?) -> String {
+        guard let id else { return "Default model" }
+        return models.first { $0.id == id }?.title ?? id
+    }
+
+    func refreshModels(quietly: Bool = false) async {
+        guard let bridge else { return }
+        do { models = try await bridge.callAsync("models.refresh") }
+        catch { if !quietly { fail(error) } }
+    }
+
+    func saveKey(_ key: String) async -> Bool {
+        guard let bridge else { return false }
+        do {
+            hasKey = (try await bridge.call("key.set", ["key": .string(key)]) as KeyStatus).present
+            await refreshModels()
+            return hasKey
+        } catch { fail(error); return false }
+    }
+
+    func removeKey() {
+        act { bridge in self.hasKey = (try await bridge.call("key.clear") as KeyStatus).present }
+    }
+
+    func change(_ setting: JSONValue) {
+        act { bridge in self.settings = try await bridge.call("settings.set", setting) }
+    }
+
+    // MARK: Chats
+
+    func openChat(_ id: String) {
+        section = .chats
+        act { bridge in self.chat = try await bridge.call("chat.get", ["id": .string(id)]) }
+    }
+
+    func newChat(system: String? = nil, model: String? = nil, persona: Persona? = nil) {
+        section = .chats
+        act { bridge in
+            var arguments: [String: JSONValue] = [:]
+            if let system { arguments["system"] = .string(system) }
+            if let model { arguments["model"] = .string(model) }
+            if let persona {
+                arguments["title"] = .string(persona.name)
+                arguments["options"] = ChatOptions(webSearch: "off", characterSlug: persona.slug).json
+            }
+            self.chat = try await bridge.call("chat.create", .object(arguments))
+            self.chats = try await bridge.call("chat.list")
+        }
+    }
+
+    /// Sends to the API. Returns false when nothing was sent, so the text stays in the box.
+    func send(_ text: String, attachments: [OutgoingFile] = []) async -> Bool {
+        guard let bridge else { fail(CoreFailure.unavailable); return false }
+        do {
+            if chat == nil { chat = try await bridge.call("chat.create") }
+            guard let id = chat?.id else { return false }
+            let pair: SentPair = try await bridge.call("chat.send", [
+                "id": .string(id), "text": .string(text), "attachments": .array(attachments.map(\.json)),
+            ])
+            guard chat?.id == id else { return true }
+            // Deltas may already have arrived for a message that isn't in the list yet, so read back.
+            chat?.messages.append(contentsOf: [pair.user, pair.assistant])
+            let fresh: Chat = try await bridge.call("chat.get", ["id": .string(id)])
+            if chat?.id == id { chat = fresh }
+            chats = try await bridge.call("chat.list")
+            return true
+        } catch { fail(error); return false }
+    }
+
+    func updateChat(_ fields: [String: JSONValue]) {
+        guard let id = chat?.id else { return }
+        act { bridge in
+            var arguments = fields
+            arguments["id"] = .string(id)
+            let updated: Chat = try await bridge.call("chat.update", .object(arguments))
+            if self.chat?.id == id { self.chat = updated }
+            self.chats = try await bridge.call("chat.list")
+        }
+    }
+
+    func deleteChat(_ id: String) {
+        act { bridge in
+            try await bridge.run("chat.delete", ["id": .string(id)])
+            if self.chat?.id == id { self.chat = nil }
+            self.chats = try await bridge.call("chat.list")
+        }
+    }
+
+    // MARK: Runs
+
+    func startRun(_ spec: JSONValue) {
+        act { bridge in
+            let started: Run = try await bridge.call("run.start", ["spec": spec])
+            self.run = started
+            self.section = .runs
+            self.newRunOpen = false
+            self.runs = try await bridge.call("run.list")
+        }
+    }
+
+    func openRun(_ id: String) {
+        section = .runs
+        newRunOpen = false
+        act { bridge in self.run = try await bridge.call("run.get", ["id": .string(id)]) }
+    }
+
+    func decide(_ approval: Approval, _ decision: String) {
+        guard let run else { return }
+        act { bridge in
+            try await bridge.run("run.approve", ["run": .string(run.id), "approval": .string(approval.id), "decision": .string(decision)])
+        }
+    }
+
+    // MARK: Artifacts and the Lab
+
+    func reloadArtifacts() async {
+        guard let bridge else { return }
+        artifacts = (try? await bridge.call("artifact.list")) ?? artifacts
+        if let id = artifact?.id, let fresh = artifacts.first(where: { $0.id == id }), fresh != artifact { artifact = fresh }
+    }
+
+    func openArtifact(_ id: String, inPanel: Bool = false) {
+        act { bridge in
+            self.artifact = try await bridge.call("artifact.get", ["id": .string(id)])
+            if inPanel { self.panelTab = .lab; self.panelOpen = true } else { self.section = .lab }
+        }
+    }
+
+    /// Turns copied or pasted text into artifacts and opens the first one.
+    func labFromText(_ text: String, source: JSONValue, inPanel: Bool) {
+        act { bridge in
+            let made: [Artifact] = try await bridge.call("artifact.from_text", ["text": .string(text), "source": source])
+            guard let first = made.first else {
+                self.say("There's no code in that text that the Lab can run.", hint: "The Lab runs HTML, React, SVG, Markdown, JavaScript, CSS and JSON.")
+                return
+            }
+            await self.reloadArtifacts()
+            self.artifact = first
+            if inPanel { self.panelTab = .lab; self.panelOpen = true } else { self.section = .lab }
+            self.test(first)
+        }
+    }
+
+    func importFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 512 * 1024,
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return say("The Lab opens text files up to 512 KB.", isError: true)
+        }
+        let name = url.lastPathComponent
+        act { bridge in
+            let made: Artifact = try await bridge.call("artifact.create", [
+                "title": .string(url.deletingPathExtension().lastPathComponent),
+                "files": .object([name: .string(text)]), "entry": .string(name),
+                "source": ["type": "file", "name": .string(name)],
+            ])
+            await self.reloadArtifacts()
+            self.artifact = made
+            self.section = .lab
+            self.test(made)
+        }
+    }
+
+    func test(_ artifact: Artifact, version: Int? = nil) {
+        guard !testing.contains(artifact.id) else { return }
+        testing.insert(artifact.id)
+        act { bridge in
+            defer { self.testing.remove(artifact.id) }
+            let verdict = try await self.verdict(for: artifact.id, version: version ?? artifact.current)
+            await self.reloadArtifacts()
+            await self.advanceRelay(artifact: artifact.id, verdict: verdict)
+        }
+    }
+
+    private func verdict(for id: String, version: Int) async throws -> Verdict {
+        guard let bridge, let scripts else { throw CoreFailure.unavailable }
+        let opening: LabOpening = try await bridge.call("lab.open", ["artifact": .string(id), "version": .number(Double(version))])
+        defer { act { try await $0.run("lab.close", ["session": .string(opening.session)]) } }
+        let raw = await LabTester.run(opening: opening, scripts: scripts, bridge: bridge)
+        return try await bridge.call("lab.report", ["session": .string(opening.session), "raw": raw])
+    }
+
+    private func answerLab(_ request: String, artifact: String, version: Int) {
+        act { bridge in
+            guard let scripts = self.scripts else { return }
+            do {
+                let opening: LabOpening = try await bridge.call("lab.open", ["artifact": .string(artifact), "version": .number(Double(version))])
+                let raw = await LabTester.run(opening: opening, scripts: scripts, bridge: bridge)
+                try await bridge.run("lab.answer", ["request": .string(request), "raw": raw])
+                try await bridge.run("lab.close", ["session": .string(opening.session)])
+            } catch {
+                try await bridge.run("lab.answer", ["request": .string(request), "error": .string(error.localizedDescription)])
+            }
+            await self.reloadArtifacts()
+        }
+    }
+
+    func saveArtifact(_ files: [String: String], note: String) {
+        guard let id = artifact?.id else { return }
+        act { bridge in
+            let saved: Artifact = try await bridge.call("artifact.save", [
+                "id": .string(id), "files": .object(files.mapValues { .string($0) }), "note": .string(note),
+            ])
+            self.artifact = saved
+            await self.reloadArtifacts()
+            self.test(saved)
+        }
+    }
+
+    func repairPrompt(_ artifact: Artifact) async throws -> String {
+        guard let bridge else { throw CoreFailure.unavailable }
+        return (try await bridge.call("lab.repair_prompt", ["artifact": .string(artifact.id)]) as PlainText).text
+    }
+
+    /// Puts the repair prompt in the composer for the person's own Venice chat.
+    func repairOnSite(_ artifact: Artifact) {
+        act { _ in
+            self.draft = try await self.repairPrompt(artifact)
+            self.section = .site
+            self.panelTab = .compose
+            self.panelOpen = true
+        }
+    }
+
+    func repairWithAPI(_ artifact: Artifact) {
+        guard let model = settings.buildModel ?? settings.defaultModel ?? models("text").first?.id else {
+            return fail(CoreFailure(code: "no_key", message: "Add a Venice API key to repair automatically.", hint: nil))
+        }
+        startRun(["type": "build", "goal": .string("Repair \(artifact.title) so that every Lab check passes. Keep what it does and how it looks."),
+                  "model": .string(model), "artifact": .string(artifact.id)])
+    }
+
+    // MARK: Guided relay
+
+    func startRelay(goal: String) {
+        act { bridge in self.relay = try await bridge.call("relay.start", ["kind": "build", "goal": .string(goal)]) }
+    }
+
+    func startRelay(steps: [String], goal: String) {
+        let list = steps.enumerated().map { index, text in JSONValue.object(["title": .string("Step \(index + 1)"), "prompt": .string(text)]) }
+        act { bridge in self.relay = try await bridge.call("relay.start", ["kind": "steps", "goal": .string(goal), "steps": .array(list)]) }
+    }
+
+    func pasteRelayStep() {
+        guard let relay, let step = relay.currentStep else { return }
+        paste(step.prompt)
+        act { bridge in self.relay = try await bridge.call("relay.sent", ["id": .string(relay.id)]) }
+    }
+
+    func captureForRelay(_ text: String) {
+        guard let relay else { return }
+        act { bridge in
+            let next: Relay = try await bridge.call("relay.capture", ["id": .string(relay.id), "text": .string(text)])
+            self.relay = next
+            self.panelTab = .relay
+            if next.state == "testing", let id = next.artifact {
+                let made: Artifact = try await bridge.call("artifact.get", ["id": .string(id)])
+                self.artifact = made
+                await self.reloadArtifacts()
+                self.test(made)
+            } else if next.state != "done", relay.kind == "build", next.state == relay.state {
+                self.say("That copy had no code to test.", hint: "Copy the whole code block from Venice's answer.")
+            }
+        }
+    }
+
+    private func advanceRelay(artifact: String, verdict: Verdict) async {
+        guard let bridge, let relay, relay.state == "testing", relay.artifact == artifact else { return }
+        do {
+            self.relay = try await bridge.call("relay.tested", ["id": .string(relay.id), "verdict": verdict.json])
+        } catch { fail(error) }
+    }
+
+    func endRelay() {
+        guard let relay else { return }
+        self.relay = nil
+        act { try await $0.run("relay.delete", ["id": .string(relay.id)]) }
+    }
+
+    // MARK: The site
+
+    /// Types into whatever field the person last clicked on Venice's page. Never sends.
+    func paste(_ text: String) {
+        section = .site
+        clipboard.ignoreNext { site.paste(text) }
+        say("Pasted. Check it, then press Send in Venice.", hint: "Nothing there? Click Venice's message box and press ⌘V: the text is on your clipboard.")
+    }
+}
+
+public struct OutgoingFile: Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var mime: String
+    public var data: Data
+    var json: JSONValue { ["name": .string(name), "mime": .string(mime), "data_base64": .string(data.base64EncodedString())] }
+}

@@ -1,0 +1,95 @@
+import AppKit
+import SwiftUI
+
+/// Walks a Practice window through its main screens so that scripts/tour.sh can picture them.
+/// `Vincennes --practice --tour` prints "SHOT <name> <window number>" and waits a moment each time.
+@MainActor
+enum Tour {
+    static func run(_ studio: Studio) async {
+        await pause(3)
+        guard let window = NSApp.windows.first(where: { $0.title == "Vincennes" || $0.contentView != nil }) else { return print("TOUR no window") }
+        window.setFrame(NSRect(x: 40, y: 40, width: 1360, height: 860), display: true)
+        func shot(_ name: String, after seconds: Double = 1.5) async {
+            await pause(seconds)
+            print("SHOT \(name) \(window.windowNumber)")
+            fflush(stdout)
+            await pause(2.5)
+        }
+
+        studio.draft = "Build a tide clock as one web page. Show hours to high tide and a button for the next tide."
+        await shot("01-site-compose", after: 2)
+        studio.panelTab = .relay
+        studio.startRelay(goal: "A tide clock on one web page")
+        await shot("02-site-relay")
+        studio.labFromText(Self.sample, source: ["type": "site"], inPanel: true)
+        await wait(30) { studio.artifact?.currentReport != nil }
+        await shot("03-site-lab", after: 2)
+        studio.section = .lab
+        await shot("04-lab", after: 3)
+
+        studio.chat = nil
+        studio.section = .chats
+        _ = await studio.send("Build a small page that counts down to a launch")
+        await wait(30) { studio.chat?.messages.last.map { $0.status != "streaming" } ?? false }
+        await shot("05-chat")
+
+        let models = studio.models("text")
+        if let builder = models.first(where: \.usesTools) ?? models.first {
+            studio.newRunOpen = true
+            studio.section = .runs
+            await shot("06-new-run")
+            studio.startRun(["type": "build", "goal": "Build a page with a counter", "model": .string(builder.id)])
+            await wait(90) { studio.run.map { !$0.isActive } ?? false }
+            print("TOUR build \(studio.run?.status ?? "none") \(studio.run?.reason ?? "")")
+            await shot("07-build")
+            studio.startRun(["type": "arena", "prompt": "Explain tides in two sentences", "models": .array(models.prefix(3).map { .string($0.id) }), "judge_model": .string(builder.id)])
+            await pause(1)
+            await wait(40) { studio.run.map { $0.type == "arena" && !$0.isActive } ?? false }
+            print("TOUR arena \(studio.run?.status ?? "none")")
+            await shot("08-arena")
+        }
+        studio.section = .media
+        if let model = studio.models("image").first {
+            studio.act { bridge in
+                let _: [Asset] = try await bridge.callAsync("media.image", ["prompt": "A lighthouse at dusk", "model": .string(model.id), "variants": 3])
+                studio.assets = try await bridge.call("media.list")
+            }
+        }
+        await shot("09-media", after: 3)
+        studio.section = .library
+        await shot("10-prompts")
+        studio.settingsOpen = true
+        await shot("11-settings")
+        studio.settingsOpen = false
+        studio.section = .site
+        studio.panelTab = .compose
+        await pause(1)
+        studio.paletteOpen = true
+        await shot("12-palette")
+        studio.paletteOpen = false
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await shot("13-site-dark")
+        studio.section = .lab
+        await shot("14-lab-dark", after: 3)
+        studio.section = .chats
+        await shot("15-chat-dark")
+        print("TOUR done")
+        fflush(stdout)
+        NSApp.terminate(nil)
+    }
+
+    private static func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+    private static func wait(_ seconds: Double, until done: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end { await pause(0.2) }
+    }
+
+    static let sample = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tide clock</title><style>
+    body{font:18px/1.5 system-ui;margin:0;min-height:100vh;display:grid;place-items:center;background:#0d2b3a;color:#eef6f8}
+    main{text-align:center}output{display:block;font-size:4rem;font-weight:700}
+    button{font:inherit;padding:.6rem 1.4rem;border:0;border-radius:99px;background:#ffc466;color:#2a1a00}
+    </style></head><body><main><h1>Tide clock</h1><output id="t">6</output><p>hours to high tide</p><button id="b">Next tide</button></main>
+    <script>document.getElementById("b").onclick=()=>{document.getElementById("tide").textContent="0"}</script></body></html>
+    """
+}

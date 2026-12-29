@@ -554,6 +554,13 @@ fn artifacts_keep_their_versions() {
 }
 
 #[test]
+fn the_lab_scripts_are_handed_over_whole() {
+    let lab = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lab");
+    let text = |name: &str| std::fs::read_to_string(lab.join(name)).unwrap();
+    assert_eq!(Rig::new().ok("lab.scripts", Value::Null), json!({"collector": text("collector.js"), "tester": text("tester.js")}));
+}
+
+#[test]
 fn the_lab_serves_tests_and_asks_for_repairs() {
     let rig = Rig::new();
     let id = rig.ok("artifact.create", json!({"files": {"App.tsx": "export default () => <p>hi</p>;"}, "source": {"type": "manual"}}))
@@ -562,6 +569,9 @@ fn the_lab_serves_tests_and_asks_for_repairs() {
     let open = rig.ok("lab.open", json!({"artifact": id}));
     let session = open["session"].as_str().unwrap();
     assert_eq!((open["url"].as_str().unwrap(), open["network"].clone()), (format!("vincennes-lab://{session}/").as_str(), json!("none")));
+    assert_eq!(open["cdn_hosts"], json!([]));
+    let wide = rig.ok("lab.open", json!({"artifact": id, "network": "cdn"}));
+    assert_eq!((wide["network"].clone(), wide["cdn_hosts"].clone()), (json!("cdn"), json!(crate::labserve::CDN_HOSTS)));
     let core = rig.core.as_ref().unwrap();
     let fetch = |path: &str| core.lab_fetch(session, path).unwrap();
     assert!(String::from_utf8(fetch("/").body).unwrap().contains("importmap"));

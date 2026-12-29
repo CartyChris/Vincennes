@@ -22,10 +22,15 @@ const BUILTIN: &[(&str, &str, &str, &str)] = &[
     ("builtin-page", "Build a small app", "build", "Build {{what}} as one self-contained HTML file. It should work on a phone and on a wide screen, label every control, and handle empty and wrong input. Answer with the complete file in one code block."),
     ("builtin-component", "React component", "build", "Write a React component for {{what}} in one TSX file with a default export. Use Tailwind classes for styling. Answer with the complete file in one code block."),
     ("builtin-review", "Review code", "code", "Review this code. List real bugs first, each with the line and a fix. Then list anything that will confuse the next reader. Skip praise.\n\n{{code}}"),
+    ("builtin-repair", "Fix a bug", "code", "Find and fix the bug in this code. Say in one or two sentences what causes it, then give the complete corrected code in one code block. Change nothing else, and say how to check that it is fixed.\n\nWHAT GOES WRONG\n{{problem}}\n\nCODE\n{{code}}"),
+    ("builtin-tests", "Write tests", "code", "Write tests for this code with {{framework}}. Cover normal use, the edges and wrong input, and give each test a name that says what it checks. If the code looks wrong, say so instead of testing the mistake. Answer with the complete test file in one code block.\n\n{{code}}"),
     ("builtin-explain", "Explain simply", "write", "Explain {{topic}} to someone who is smart but new to it. Start with one sentence, then one example, then what people usually get wrong."),
     ("builtin-summary", "Summarise", "write", "Summarise the text below in five sentences or fewer. Keep names, numbers and dates exact. Say what is missing if something important is.\n\n{{text}}"),
     ("builtin-rewrite", "Rewrite in plain words", "write", "Rewrite this in plain, friendly language. Keep the meaning and every fact.\n\n{{text}}"),
     ("builtin-plan", "Plan a project", "think", "I want to {{goal}}. Ask me nothing. Write a plan with the smallest useful first step, what could go wrong, and how I will know each step worked."),
+    ("builtin-compare", "Compare options", "think", "Compare these options for {{purpose}}: {{options}}. Make a table of the differences that matter, then recommend one and say why. Finish with what would change your mind, and mark anything you are not sure of."),
+    ("builtin-research", "Research with sources", "research", "Search the web and answer this question: {{question}}\n\nStart with a short answer, then the facts behind it, each with a link to its source. Prefer original and recent sources. Say where sources disagree and what you could not confirm. Never make up a source."),
+    ("builtin-chart", "Turn a table into a chart page", "build", "Turn the data below into one self-contained HTML page with a chart that answers this question: {{question}}\n\nPick the chart type that fits, label the axes with their units, and show the data as a table underneath. Use every number exactly as given, point out missing or odd values, and load nothing from the network. Answer with the complete file in one code block.\n\n{{table}}"),
     ("builtin-image", "Image prompt", "image", "Write one image prompt for {{subject}}. Name the subject, setting, light, colours, viewpoint and style in under 80 words."),
 ];
 
@@ -203,7 +208,17 @@ mod tests {
     fn variables_are_found_once_in_order() {
         assert_eq!(variables("{{b}} {{ a }} {{b}} {{}} {{x{y}} {{ok-1}}"), ["b", "a", "ok-1"]);
         for (.., body) in BUILTIN {
-            assert_eq!(variables(body).len(), 1);
+            assert!(!variables(body).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_built_in_prompts_cover_the_usual_work() {
+        let ids: std::collections::BTreeSet<&str> = BUILTIN.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids.len(), BUILTIN.len(), "every id is used once");
+        for name in ["page", "repair", "review", "image", "research", "rewrite", "summary", "plan", "compare", "tests", "explain", "chart"]
+        {
+            assert!(ids.contains(format!("builtin-{name}").as_str()), "{name} is missing");
         }
     }
 
