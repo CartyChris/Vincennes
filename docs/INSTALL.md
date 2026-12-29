@@ -47,7 +47,7 @@ If you have an Apple signing certificate, name it when you build:
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" scripts/bundle.sh
 ```
 
-`security find-identity -v -p codesigning` lists the certificates on your Mac. The script signs the app but doesn't have Apple notarize it. Other people who download it still get the warning until you do that, and notarizing also needs `--timestamp` in place of `--timestamp=none` in `scripts/bundle.sh`.
+`security find-identity -v -p codesigning` lists the certificates on your Mac. The script signs the app but doesn't have Apple notarize it. Other people who download it still get the warning until you do that.
 
 ## Sign in to Venice
 

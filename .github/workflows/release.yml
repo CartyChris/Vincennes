@@ -1,0 +1,49 @@
+name: release
+on:
+  push: { tags: ['v*'] }
+permissions:
+  contents: read
+jobs:
+  bundle:
+    name: Mac download
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && xcodebuild -version && swift --version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            core/target
+          key: core-bundle-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs', 'lab/*.js') }}
+          restore-keys: core-bundle-
+      - run: scripts/bundle.sh
+        env: { BUILD_NUMBER: "${{ github.run_number }}" }
+      - run: scripts/tour.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: Vincennes
+          path: |
+            dist/Vincennes.zip
+            dist/Vincennes.zip.sha256
+            dist/shots
+            dist/tour.*
+          if-no-files-found: warn
+  publish:
+    name: Publish
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # May write releases, so it runs none of this repo's code.
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with: { name: Vincennes, path: out }
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          cd out && shasum -a 256 -c Vincennes.zip.sha256
+          gh release create "$GITHUB_REF_NAME" Vincennes.zip Vincennes.zip.sha256 --prerelease --title "Vincennes ${GITHUB_REF_NAME#v}" \
+            --notes "An unofficial Mac studio for Venice AI. For macOS 14 or later, on Apple silicon and Intel. Not signed with an Apple certificate, so read [how to install it](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/INSTALL.md) first. Not made, endorsed or supported by Venice.ai."
