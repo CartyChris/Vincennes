@@ -80,9 +80,16 @@ enum Tour {
         await shot("09-media")
         studio.section = .library
         await shot("10-prompts")
+        // A window with a sheet is pictured from the screen, so all of it has to fit there.
+        let wide = window.frame
+        if let screen = window.screen?.visibleFrame {
+            window.setFrame(NSRect(x: screen.minX, y: wide.minY, width: min(wide.width, screen.width), height: wide.height), display: true)
+        }
         studio.settingsOpen = true
         await shot("11-settings")
         studio.settingsOpen = false
+        await pause(1)
+        window.setFrame(wide, display: true)
         studio.section = .site
         studio.panelTab = .compose
         await pause(1)

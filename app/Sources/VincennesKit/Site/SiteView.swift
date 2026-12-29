@@ -105,7 +105,7 @@ struct SiteView: View {
             Button("New tab", systemImage: "plus") { studio.site.open() }.help("New Venice tab (⌘T)")
             Toggle(isOn: Binding(get: { studio.panelOpen }, set: { open in withAnimation(.snappy) { studio.panelOpen = open } })) {
                 Label("Studio", systemImage: "wand.and.rays").labelStyle(.titleAndIcon)
-            }.toggleStyle(.button).help(studio.panelOpen ? "Hide the studio panel (⌘J)" : "Show the studio panel (⌘J)")
+            }.toggleStyle(.button).tint(Theme.prominent).help(studio.panelOpen ? "Hide the studio panel (⌘J)" : "Show the studio panel (⌘J)")
         }
     }
 

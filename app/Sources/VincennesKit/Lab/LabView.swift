@@ -39,7 +39,7 @@ struct LabView: View {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(artifact.title).lineLimit(1)
-                            Text("\(Self.kinds[artifact.kind] ?? artifact.kind), version \(artifact.current)").font(.caption).foregroundStyle(.secondary)
+                            Text("\(Self.kinds[artifact.kind] ?? artifact.kind), version \(artifact.current)").rowDetail()
                         }
                         Spacer()
                         if studio.testing.contains(artifact.id) { ProgressView().controlSize(.mini) }
@@ -51,7 +51,7 @@ struct LabView: View {
                     .contextMenu { Button("Delete", role: .destructive) { doomed = artifact } }
                 }
             }
-            .listStyle(.inset).tint(Theme.prominent)
+            .listStyle(.inset).tint(Theme.prominent).twoLineRows()
             .overlay { if shown.isEmpty { Text(query.isEmpty ? "No artifacts yet" : "No matches").foregroundStyle(Theme.quiet) } }
         }
     }
@@ -126,6 +126,7 @@ struct ArtifactBench: View {
             }
         }
         .task(id: "\(artifact.id)-\(shown)-\(artifact.versions.count)") { await load() }
+        .onDisappear { studio.unsavedCode[artifact.id] = version == nil && files != saved && !saved.isEmpty ? files : nil }
     }
 
     private var header: some View {
@@ -163,7 +164,7 @@ struct ArtifactBench: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Picker("View", selection: $side) { ForEach(Side.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 220)
+            Picker("View", selection: $side) { ForEach(Side.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.segments().frame(width: 220)
             if side == .preview {
                 Picker("Size", selection: $device) { ForEach(Device.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 96).help("Lay the page out at this width")
                 Button("Restart", systemImage: "arrow.clockwise") { reload += 1 }.quietIcon("Start the artifact again")
@@ -218,7 +219,7 @@ struct ArtifactBench: View {
         // An older request can finish late, and what is being typed isn't replaced.
         guard !Task.isCancelled else { return }
         if version == nil, files != saved, !saved.isEmpty { return }
-        files = fetched
+        files = (version == nil ? studio.unsavedCode.removeValue(forKey: artifact.id) : nil) ?? fetched
         saved = fetched
         if fetched[file] == nil { file = fetched[artifact.entry] == nil ? (fetched.keys.sorted().first ?? "") : artifact.entry }
         let changed: [FileDiff] = shown > 1 ? ((try? await bridge.call("artifact.diff", ["id": id, "a": .number(Double(shown - 1)), "b": .number(Double(shown))])) ?? []) : []

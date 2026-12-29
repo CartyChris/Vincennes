@@ -20,10 +20,10 @@ struct ChatsView: View {
                             HStack {
                                 Text(chat.title).lineLimit(1)
                                 Spacer()
-                                if chat.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary) }
-                                Text(Format.when(chat.updatedAt)).font(.caption).foregroundStyle(.secondary)
+                                if chat.pinned { Image(systemName: "pin.fill").imageScale(.small).opacity(0.8) }
+                                Text(Format.when(chat.updatedAt)).rowDetail()
                             }
-                            Text(Self.snippet(chat.preview)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(Self.snippet(chat.preview)).lineLimit(1).rowDetail()
                         }
                         .padding(.vertical, 3)
                         .listRowSeparator(.hidden)
@@ -34,7 +34,7 @@ struct ChatsView: View {
                         }
                     }
                 }
-                .listStyle(.inset).tint(Theme.prominent)
+                .listStyle(.inset).tint(Theme.prominent).twoLineRows()
                 .overlay { if shown.isEmpty { Text(query.isEmpty ? "No chats yet" : "No matches").foregroundStyle(Theme.quiet) } }
             }.frame(minWidth: 190, idealWidth: 240, maxWidth: 260)
             ChatDetail().frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
@@ -72,7 +72,7 @@ private struct ChatDetail: View {
                     }
                     .defaultScrollAnchor(.bottom)
                     .onChange(of: chat.messages.count) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
-                }
+                }.id(chat.id) // Another chat starts at its own end.
             } else {
                 EmptyState(symbol: "bubble.left.and.bubble.right", title: "Chat through Venice's API",
                            text: studio.hasKey ? "Pick any Venice model, attach files, and send code straight to the Lab." : "Add your Venice API key to chat here. The Venice tab works without one.") {
@@ -240,8 +240,7 @@ struct ArtifactChip: View {
 
 private struct ChatComposer: View {
     @Environment(Studio.self) private var studio
-    @State private var text = ""
-    @State private var files: [OutgoingFile] = []
+    @Environment(Drafts.self) private var drafts
     @State private var picking = false
     @State private var sending = false
     @State private var model: String?
@@ -249,11 +248,12 @@ private struct ChatComposer: View {
     private var streaming: Bool { studio.chat?.messages.last?.status == "streaming" }
 
     var body: some View {
+        @Bindable var drafts = drafts
         VStack(alignment: .leading, spacing: 8) {
-            if !files.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(files) { file in Button { files.removeAll { $0.id == file.id } } label: { Label(file.name, systemImage: "xmark.circle.fill") }.buttonStyle(.bordered).controlSize(.small).help("Remove") } } }
+            if !drafts.files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(drafts.files) { file in Button { drafts.files.removeAll { $0.id == file.id } } label: { Label(file.name, systemImage: "xmark.circle.fill") }.buttonStyle(.bordered).controlSize(.small).help("Remove") } } }
             }
-            PromptBox(text: $text, placeholder: "Message", minHeight: 60, maxHeight: 220)
+            PromptBox(text: $drafts.message, placeholder: "Message", minHeight: 60, maxHeight: 220)
             HStack(spacing: 12) {
                 Button("Attach", systemImage: "paperclip") { picking = true }.quietIcon("Attach files")
                 ModelMenu(selection: Binding(get: { studio.chat?.model ?? model }, set: { choose($0) })).labelsHidden().fixedSize()
@@ -262,11 +262,11 @@ private struct ChatComposer: View {
                     Button("Stop", systemImage: "stop.fill") { if let id = studio.chat?.id { studio.act { try await $0.run("chat.stop", ["id": .string(id)]) } } }.keyboardShortcut(".", modifiers: .command)
                 } else {
                     Button { send() } label: { Label("Send", systemImage: "arrow.up") }.primaryAction()
-                        .keyboardShortcut(.return, modifiers: .command).disabled(sending || (text.isEmpty && files.isEmpty)).help("Send (⌘Return)")
+                        .keyboardShortcut(.return, modifiers: .command).disabled(sending || (drafts.message.isEmpty && drafts.files.isEmpty)).help("Send (⌘Return)")
                 }
             }
         }
-        .padding(.horizontal, 20).padding(.vertical, 14).frame(maxWidth: 860).frame(maxWidth: .infinity)
+        .padding(.horizontal, 28).padding(.vertical, 14).frame(maxWidth: 860).frame(maxWidth: .infinity)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { urls.forEach(add) }
         }
@@ -281,16 +281,16 @@ private struct ChatComposer: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 20_000_000, let data = try? Data(contentsOf: url) else { return studio.say("Files can be up to 20 MB.", isError: true) }
-        files.append(OutgoingFile(name: url.lastPathComponent, mime: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data))
+        drafts.files.append(OutgoingFile(name: url.lastPathComponent, mime: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data))
     }
     private func send() {
-        let message = text, attached = files
+        let message = drafts.message, attached = drafts.files
         sending = true
-        text = ""
-        files = []
+        drafts.message = ""
+        drafts.files = []
         Task {
             if studio.chat == nil, let model, let bridge = studio.bridge { studio.chat = try? await bridge.call("chat.create", ["model": .string(model)]) }
-            if await !studio.send(message, attachments: attached) { text = message; files = attached }
+            if await !studio.send(message, attachments: attached) { drafts.message = message; drafts.files = attached }
             sending = false
         }
     }

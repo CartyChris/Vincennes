@@ -15,18 +15,18 @@ struct RunsView: View {
                             StatusDot(status: run.status)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(run.title).lineLimit(1)
-                                Text("\(Self.names[run.type] ?? run.type), \(Format.when(run.updatedAt))").font(.caption).foregroundStyle(.secondary)
+                                Text("\(Self.names[run.type] ?? run.type), \(Format.when(run.updatedAt))").rowDetail()
                             }
                         }
-                        .padding(.vertical, 3).frame(minHeight: 38)
+                        .padding(.vertical, 3)
                         .listRowSeparator(.hidden)
                         .tag(run.id).contextMenu { Button("Delete", role: .destructive) { doomed = run } }
                     }
                 }
-                .listStyle(.inset).tint(Theme.prominent)
+                .listStyle(.inset).tint(Theme.prominent).twoLineRows()
                 .overlay { if studio.runs.isEmpty { Text("No runs yet").foregroundStyle(Theme.quiet) } }
             }.frame(minWidth: 190, idealWidth: 240, maxWidth: 260)
-            Group { if let run = studio.run, !studio.newRunOpen { RunDetail(run: run) } else { NewRun() } }.frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            Group { if let run = studio.run, !studio.newRunOpen { RunDetail(run: run).id(run.id) } else { NewRun() } }.frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
         }
         .confirmDelete($doomed, name: { $0.title }) { delete($0.id) }
     }
@@ -51,7 +51,7 @@ private struct Member: Identifiable {
 private struct NewRun: View {
     @Environment(Studio.self) private var studio
     @State private var type = "build"
-    @State private var goal = ""
+    @Environment(Drafts.self) private var drafts
     @State private var model: String?
     @State private var reviewer: String?
     @State private var judge: String?
@@ -76,7 +76,10 @@ private struct NewRun: View {
     static let toolNames = [("web_search", "Search the web"), ("read_page", "Read web pages"), ("write_file", "Write files"), ("read_file", "Read its files"),
                             ("list_files", "List its files"), ("test_artifact", "Test in the Lab"), ("make_image", "Make images")]
 
+    private var goal: String { drafts.goal }
+
     var body: some View {
+        @Bindable var drafts = drafts
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("What should Venice work on?").font(.title.bold())
@@ -84,7 +87,10 @@ private struct NewRun: View {
                     ForEach(Self.kinds, id: \.0) { kind in
                         Button { type = kind.0 } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                Label(kind.1, systemImage: kind.2).font(.headline)
+                                HStack(spacing: 6) {
+                                    Image(systemName: kind.2).frame(width: 26, height: 18, alignment: .leading).accessibilityHidden(true)
+                                    Text(kind.1)
+                                }.font(.headline)
                                 Text(kind.3).font(.callout).foregroundStyle(Theme.quiet).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                             }.frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading).card(padding: 12).contentShape(Rectangle())
@@ -92,7 +98,7 @@ private struct NewRun: View {
                         }.buttonStyle(.plain).accessibilityAddTraits(type == kind.0 ? .isSelected : [])
                     }
                 }
-                PromptBox(text: $goal, placeholder: type == "arena" ? "Prompt for every model" : "Goal, with anything it must include", minHeight: 96)
+                PromptBox(text: $drafts.goal, placeholder: type == "arena" ? "Prompt for every model" : "Goal, with anything it must include", minHeight: 96)
                 details
             }.padding(.horizontal, 28).padding(.vertical, 22).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
         }
@@ -185,21 +191,22 @@ private struct NewRun: View {
 
     private func start() {
         guard let main = resolve(model) else { return }
+        // Only once the run has started, so that a refused run doesn't lose what was written.
+        let clear: @MainActor () -> Void = { drafts.goal = "" }
         let limits: JSONValue = ["max_usd": .number(limit), "max_steps": .number(Double(steps))]
         switch type {
         case "build":
-            studio.startRun(["type": "build", "goal": .string(goal), "model": .string(main), "reviewer_model": .optional(reviewer), "max_rounds": .number(Double(rounds)), "limits": limits])
+            studio.startRun(["type": "build", "goal": .string(goal), "model": .string(main), "reviewer_model": .optional(reviewer), "max_rounds": .number(Double(rounds)), "limits": limits], onStart: clear)
         case "arena":
-            studio.startRun(["type": "arena", "prompt": .string(goal), "models": .array(contenders.sorted().map { .string($0) }), "judge_model": .optional(judge)])
+            studio.startRun(["type": "arena", "prompt": .string(goal), "models": .array(contenders.sorted().map { .string($0) }), "judge_model": .optional(judge)], onStart: clear)
         case "crew":
             let crew = members.map { item -> JSONValue in
                 ["name": .string(item.name), "role": .string(item.role), "model": .string(resolve(item.model) ?? main), "tools": .array(item.tools.sorted().map { .string($0) })]
             }
-            studio.startRun(["type": "crew", "goal": .string(goal), "members": .array(crew), "mode": panel ? "panel" : "relay", "limits": limits])
+            studio.startRun(["type": "crew", "goal": .string(goal), "members": .array(crew), "mode": panel ? "panel" : "relay", "limits": limits], onStart: clear)
         default:
-            studio.startRun(["type": "agent", "goal": .string(goal), "model": .string(main), "tools": .array(tools.sorted().map { .string($0) }), "limits": limits])
+            studio.startRun(["type": "agent", "goal": .string(goal), "model": .string(main), "tools": .array(tools.sorted().map { .string($0) }), "limits": limits], onStart: clear)
         }
-        goal = ""
     }
 }
 
@@ -217,7 +224,7 @@ private struct RunDetail: View {
                 Spacer()
                 if run.isActive { Button("Stop", systemImage: "stop.fill") { studio.act { try await $0.run("run.cancel", ["id": .string(run.id)]) } } }
                 if let id = run.artifact { Button("Open in Lab", systemImage: "testtube.2") { studio.openArtifact(id) } }
-            }.padding(.horizontal, 20).padding(.vertical, 12)
+            }.padding(.horizontal, 20).frame(height: 44)
             Divider()
             ForEach(run.approvals.filter { $0.state == "open" }) { ApprovalCard(approval: $0) }
             if run.type == "arena" { arena } else { timeline }
@@ -242,15 +249,19 @@ private struct RunDetail: View {
         }.defaultScrollAnchor(.bottom)
     }
 
+    /// The judge comes last. Its raw answer isn't one to compare: the ranking says it in words.
+    private var judge: Lane? { run.lanes.last.flatMap { $0.name == "Judge" ? $0 : nil } }
+
     private var arena: some View {
-        VStack(spacing: 0) {
+        let contenders = judge == nil ? run.lanes : Array(run.lanes.dropLast())
+        return VStack(spacing: 0) {
             GeometryReader { box in
                 // The answers share the width, until they would be too narrow to read.
-                let count = CGFloat(max(run.lanes.count, 1))
+                let count = CGFloat(max(contenders.count, 1))
                 let width = max(260, (box.size.width - 32 - 14 * (count - 1)) / count)
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(run.lanes) { lane in
+                        ForEach(contenders) { lane in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack { StatusDot(status: lane.status); Text(studio.modelName(lane.model)).font(.headline).lineLimit(1) }
                                 ScrollView { VStack(alignment: .leading, spacing: 12) { ForEach(lane.steps) { MarkdownText(text: $0.text) } }.frame(maxWidth: .infinity, alignment: .leading) }
@@ -259,14 +270,29 @@ private struct RunDetail: View {
                     }.padding(16).frame(height: box.size.height)
                 }
             }
+            if run.isActive, judge?.status == "running" {
+                Divider()
+                HStack(spacing: 10) { StatusDot(status: "running"); Text("The judge is ranking the answers") }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            }
             if run.result != nil || run.reason != nil { Divider(); ScrollView { outcome.padding(16) }.frame(maxHeight: 200) }
         }
+    }
+
+    /// A ranking lists models by their ids, like "1. model-id: reason".
+    private func named(_ result: String) -> String {
+        guard run.type == "arena" else { return result }
+        return result.components(separatedBy: "\n").map { line -> String in
+            guard let start = line.range(of: ". ")?.upperBound else { return line }
+            let rest = line[start...]
+            guard let lane = run.lanes.first(where: { rest == $0.model || rest.hasPrefix($0.model + ": ") }) else { return line }
+            return String(line[..<start]) + studio.modelName(lane.model) + String(rest.dropFirst(lane.model.count))
+        }.joined(separator: "\n")
     }
 
     @ViewBuilder private var outcome: some View {
         if let reason = run.reason, !run.isActive, run.status != "done" { Label(reason, systemImage: "info.circle").foregroundStyle(Theme.quiet).frame(maxWidth: .infinity, alignment: .leading) }
         if let result = run.result, !run.isActive {
-            VStack(alignment: .leading, spacing: 8) { Text(run.type == "arena" ? "Judge's ranking" : "Result").font(.headline); MarkdownText(text: result) }.frame(maxWidth: .infinity, alignment: .leading).card(padding: 16)
+            VStack(alignment: .leading, spacing: 8) { Text(run.type == "arena" ? "Judge's ranking" : "Result").font(.headline); MarkdownText(text: named(result)) }.frame(maxWidth: .infinity, alignment: .leading).card(padding: 16)
         }
     }
 }

@@ -47,6 +47,12 @@ struct Notice: Identifiable, Equatable {
     var isError = false
 }
 
+struct UnsavedPrompt: Equatable {
+    var id: String?
+    var title: String
+    var text: String
+}
+
 /// State shared by every window part. All changes happen on the main thread.
 @MainActor @Observable
 public final class Studio {
@@ -80,6 +86,10 @@ public final class Studio {
     var artifact: Artifact?
     var testing: Set<String> = []
     var relay: Relay?
+    /// Code typed in the Lab and not saved yet, by artifact.
+    var unsavedCode: [String: [String: String]] = [:]
+    /// A prompt being written, kept while the person looks elsewhere.
+    var unsavedPrompt: UnsavedPrompt?
     var assets: [Asset] = []
     var jobs: [Job] = []
     var prompts: [Prompt] = []
@@ -314,12 +324,13 @@ public final class Studio {
 
     // MARK: Runs
 
-    func startRun(_ spec: JSONValue) {
+    func startRun(_ spec: JSONValue, onStart: @escaping @MainActor () -> Void = {}) {
         act { bridge in
             let started: Run = try await bridge.call("run.start", ["spec": spec])
             self.run = started
             self.section = .runs
             self.newRunOpen = false
+            onStart()
             self.runs = try await bridge.call("run.list")
         }
     }

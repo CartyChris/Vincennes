@@ -7,10 +7,10 @@ enum Theme {
     static let accent = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.98, green: 0.72, blue: 0.33, alpha: 1)
-            : NSColor(srgbRed: 0.66, green: 0.38, blue: 0.02, alpha: 1)
+            : NSColor(srgbRed: 0.62, green: 0.35, blue: 0.01, alpha: 1)
     })
     /// Fill behind white button text and selected rows: the same deep amber in light and dark, so white stays readable.
-    static let prominent = Color(nsColor: NSColor(srgbRed: 0.66, green: 0.38, blue: 0.02, alpha: 1))
+    static let prominent = Color(nsColor: NSColor(srgbRed: 0.62, green: 0.35, blue: 0.01, alpha: 1))
     /// Supporting text. The system's secondary colour is under 4.5:1 on white.
     static let quiet = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.68) : NSColor(white: 0, alpha: 0.64)
@@ -47,6 +47,15 @@ extension View {
 
     /// The one main action on a screen.
     func primaryAction() -> some View { buttonStyle(.borderedProminent).tint(Theme.prominent) }
+
+    /// A row of choices, filled like the main action in light and dark.
+    func segments() -> some View { pickerStyle(.segmented).labelsHidden().tint(Theme.prominent) }
+
+    /// Small print in a list row. It keeps the row's own colour, which turns white when the row is selected.
+    func rowDetail() -> some View { font(.caption).opacity(0.8) }
+
+    /// Tall enough for a title and its small print. New rows otherwise start at one line and get cut off.
+    func twoLineRows() -> some View { environment(\.defaultMinListRowHeight, 45) }
 
     /// An icon that stays quiet until the pointer is over it. The button's title is its spoken label.
     func quietIcon(_ help: String) -> some View { buttonStyle(QuietIconStyle()).help(help) }
@@ -91,6 +100,22 @@ struct QuietIconStyle: ButtonStyle {
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovering = $0 }
         }
+    }
+}
+
+/// Drawn here, because the system's bar loses its track and its colour in dark mode.
+struct SpendBar: View {
+    var part: Double
+    var body: some View {
+        Capsule().fill(Color.primary.opacity(0.14)).frame(height: 5)
+            .overlay(alignment: .leading) {
+                GeometryReader { box in
+                    Capsule().fill(Theme.accent).frame(width: part > 0 ? max(5, box.size.width * CGFloat(min(part, 1))) : 0)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("API spending today")
+            .accessibilityValue("\(Int(min(max(part, 0), 1) * 100)) percent of the daily limit")
     }
 }
 

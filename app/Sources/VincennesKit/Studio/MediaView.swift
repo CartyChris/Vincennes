@@ -16,7 +16,7 @@ struct MediaView: View {
         HSplitView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Picker("Make", selection: $tool) { ForEach(Tool.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                    Picker("Make", selection: $tool) { ForEach(Tool.allCases) { Text($0.rawValue).tag($0) } }.segments()
                     if studio.hasKey { MediaForm(tool: tool, start: selected).id(tool) }
                     else {
                         Text("Media tools use Venice's API. Add your key to use them here, or use Studio on Venice's own site in the Venice tab.").foregroundStyle(Theme.quiet)
@@ -155,7 +155,7 @@ private struct MediaForm: View {
     @Environment(Studio.self) private var studio
     var tool: MediaView.Tool
     var start: Asset?
-    @State private var prompt = ""
+    @Environment(Drafts.self) private var drafts
     @State private var avoid = ""
     @State private var model: String?
     @State private var shape = ""
@@ -171,6 +171,11 @@ private struct MediaForm: View {
     @State private var picking = false
     @State private var transcript = ""
 
+    private var prompt: String { drafts.media[tool.rawValue] ?? "" }
+    private var typing: Binding<String> {
+        let drafts = drafts, name = tool.rawValue
+        return Binding(get: { drafts.media[name] ?? "" }, set: { drafts.media[name] = $0 })
+    }
     private var chosen: Model? { studio.models.first { $0.id == model } ?? studio.models(tool.modelKind).first }
 
     var body: some View {
@@ -181,25 +186,25 @@ private struct MediaForm: View {
             Text(chosen?.priceLine ?? "A paid API call. No price is listed for this model.").font(.caption).foregroundStyle(Theme.quiet)
             switch tool {
             case .image:
-                PromptBox(text: $prompt, placeholder: "Describe the image", minHeight: 110)
+                PromptBox(text: typing, placeholder: "Describe the image", minHeight: 110)
                 TextField("Leave out", text: $avoid, prompt: Text("Things to leave out")).textFieldStyle(.roundedBorder)
                 choice("Shape", chosen?.aspectRatios ?? [], $shape)
                 Stepper("\(count) \(count == 1 ? "image" : "images")", value: $count, in: 1...4)
                 Toggle("Blur adult content", isOn: $safe)
                 go("Make \(count == 1 ? "image" : "images")") { try await makeImage($0) }
             case .video:
-                PromptBox(text: $prompt, placeholder: "Describe the shot", minHeight: 110)
+                PromptBox(text: typing, placeholder: "Describe the shot", minHeight: 110)
                 choice("Length", chosen?.durations ?? [], $length)
                 choice("Shape", chosen?.aspectRatios ?? [], $shape)
                 choice("Quality", chosen?.resolutions ?? [], $quality)
                 if let start, start.kind == "image" { Toggle("Start from the selected image", isOn: $useStart) }
                 go("Get the price") { try await askPrice($0) }
             case .music:
-                PromptBox(text: $prompt, placeholder: "Describe the music", minHeight: 110)
+                PromptBox(text: typing, placeholder: "Describe the music", minHeight: 110)
                 TextField("Length in seconds", text: $length).textFieldStyle(.roundedBorder)
                 go("Get the price") { try await askPrice($0) }
             case .speech:
-                PromptBox(text: $prompt, placeholder: "Text to say", minHeight: 140)
+                PromptBox(text: typing, placeholder: "Text to say", minHeight: 140)
                 choice("Voice", chosen?.voices ?? [], $voice)
                 go("Make speech") { try await speak($0) }
             case .transcribe:

@@ -36,11 +36,11 @@ These were taken in Practice mode, so the answers in them are made up.
 
 The studio over the site, with the Lab open:
 
-![The Venice tab with the Lab panel over it](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/03-site-lab.png)
+![The Venice tab with the Lab panel beside it](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/03-site-lab.png)
 
 A build that tests and repairs its own page:
 
-![A finished build run](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/07-build.png)
+![The Artifact Lab](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/04-lab.png)
 
 The same prompt given to several models:
 

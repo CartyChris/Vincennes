@@ -9,7 +9,12 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Text("Settings").font(.title2.bold()); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).primaryAction() }.padding(20)
+            HStack {
+                Text("Settings").font(.title2.bold())
+                Spacer()
+                // While a key is being typed, Return saves it instead of closing.
+                Button("Done") { dismiss() }.primaryAction().keyboardShortcut(key.isEmpty ? KeyboardShortcut.defaultAction : KeyboardShortcut.cancelAction)
+            }.padding(20)
             Form {
                 Section("Venice API") {
                     if studio.hasKey {
@@ -17,7 +22,7 @@ struct SettingsView: View {
                     } else {
                         SecureField("Key", text: $key, prompt: Text("Paste your key"))
                         HStack {
-                            Button("Save key") { save() }.disabled(key.isEmpty || saving)
+                            Button("Save key") { save() }.disabled(key.isEmpty || saving).keyboardShortcut(key.isEmpty ? nil : KeyboardShortcut.defaultAction)
                             Button("Get a key on Venice") { openKeyPage() }
                             if saving { ProgressView().controlSize(.small) }
                         }
@@ -48,6 +53,8 @@ struct SettingsView: View {
             }.formStyle(.grouped)
         }
         .frame(width: 600, height: 560)
+        // The window's own notices would be hidden behind this sheet.
+        .overlay(alignment: .top) { NoticeView().animation(.snappy, value: studio.notice) }
         .confirmationDialog("Sign out of Venice in Vincennes?", isPresented: $confirmForget) {
             Button("Sign out and clear", role: .destructive) { Task { await studio.site.forgetEverything(); studio.say("Signed out of Venice in this app.") } }
         } message: { Text("Venice keeps some chats only in the browser. Any that exist only in this app are deleted for good.") }

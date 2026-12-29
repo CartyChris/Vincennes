@@ -19,7 +19,7 @@ struct StudioPanel: View {
                     Button("Hide panel", systemImage: "xmark") { withAnimation(.snappy) { studio.panelOpen = false } }.quietIcon("Hide the panel (⌘J)")
                 }
                 Picker("Panel", selection: $studio.panelTab) { ForEach(PanelTab.allCases) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden()
+                    .segments()
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
             Divider()
@@ -91,8 +91,7 @@ private struct ComposePanel: View {
 /// Orchestrates the person's own Venice chat, with the person pressing Send each time.
 private struct RelayPanel: View {
     @Environment(Studio.self) private var studio
-    @State private var goal = ""
-    @State private var steps = ["", ""]
+    @Environment(Drafts.self) private var drafts
     @State private var building = true
 
     var body: some View {
@@ -104,22 +103,23 @@ private struct RelayPanel: View {
     }
 
     private var setup: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        @Bindable var drafts = drafts
+        return VStack(alignment: .leading, spacing: 14) {
             Text("Work through a job in your own Venice chat").font(.headline)
             Text("Vincennes writes each message, tests the code that comes back, and writes the fix. You press Send and Copy, because Venice asks that people use its site themselves.")
                 .font(.callout).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
-            Picker("Job", selection: $building) { Text("Build and test").tag(true); Text("List of steps").tag(false) }.pickerStyle(.segmented).labelsHidden()
-            if building { PromptBox(text: $goal, placeholder: "What should Venice build?", minHeight: 110) }
+            Picker("Job", selection: $building) { Text("Build and test").tag(true); Text("List of steps").tag(false) }.segments()
+            if building { PromptBox(text: $drafts.relayGoal, placeholder: "What should Venice build?", minHeight: 110) }
             else {
-                ForEach(steps.indices, id: \.self) { index in PromptBox(text: $steps[index], placeholder: "Message \(index + 1)", minHeight: 56) }
-                Button("Add a message", systemImage: "plus") { steps.append("") }.buttonStyle(.borderless)
+                ForEach(drafts.relaySteps.indices, id: \.self) { index in PromptBox(text: $drafts.relaySteps[index], placeholder: "Message \(index + 1)", minHeight: 56) }
+                Button("Add a message", systemImage: "plus") { drafts.relaySteps.append("") }.buttonStyle(.borderless)
             }
             Button("Start") {
-                if building { studio.startRelay(goal: goal) }
-                else { studio.startRelay(steps: steps.filter { !$0.isEmpty }, goal: "Steps") }
+                if building { studio.startRelay(goal: drafts.relayGoal) }
+                else { studio.startRelay(steps: drafts.relaySteps.filter { !$0.isEmpty }, goal: "Steps") }
             }
             .primaryAction().controlSize(.large)
-            .disabled(building ? goal.isEmpty : steps.allSatisfy(\.isEmpty))
+            .disabled(building ? drafts.relayGoal.isEmpty : drafts.relaySteps.allSatisfy(\.isEmpty))
         }
     }
 
@@ -139,7 +139,7 @@ private struct RelayPanel: View {
         switch relay.state {
         case "ready":
             if let step = relay.currentStep {
-                ScrollView { Text(step.prompt).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 220).card(padding: 10)
+                ScrollView { Text(step.prompt).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 260).card(padding: 10)
             }
             Text("Click Venice's message box, then paste. You press Send.").font(.callout).foregroundStyle(Theme.quiet)
             Button { studio.pasteRelayStep() } label: { Label("Paste this message", systemImage: "arrow.left.to.line").frame(maxWidth: .infinity) }
@@ -158,7 +158,7 @@ private struct RelayPanel: View {
             Label(relay.kind == "build" ? "Every check passed" : "All messages are done", systemImage: "checkmark.seal.fill").font(.headline)
             HStack {
                 if let id = relay.artifact { Button("Open in Lab") { studio.openArtifact(id) } }
-                Button("Start another") { studio.relay = nil }
+                Button("Start another") { studio.relay = nil; drafts.relayGoal = ""; drafts.relaySteps = ["", ""] }
             }
         }
     }
@@ -174,14 +174,15 @@ private struct LabPanel: View {
                     Spacer()
                     Button("Open full Lab", systemImage: "arrow.up.left.and.arrow.down.right") { studio.section = .lab }.quietIcon("Open in the full Lab (⌘4)")
                 }.padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 6)
-                LabPreview(artifact: artifact, version: artifact.current, width: nil).id("\(artifact.id)-\(artifact.current)").frame(minHeight: 180)
+                // Laid out a little wider than the panel, so that more of the page shows.
+                LabPreview(artifact: artifact, version: artifact.current, width: 520).id("\(artifact.id)-\(artifact.current)").frame(minHeight: 180)
                 Divider()
                 ScrollView { VerdictView(artifact: artifact, version: artifact.current, compact: true).padding(14) }.frame(maxHeight: 210)
             }
         } else {
             EmptyState(symbol: "testtube.2", title: "Nothing in the Lab yet", text: "Copy code from Venice's answer and press Test in Lab, or paste some here.") {
                 Button("Paste code") {
-                    if let text = NSPasteboard.general.string(forType: .string) { studio.labFromText(text, source: ["type": "manual"], inPanel: true) }
+                    studio.labFromText(NSPasteboard.general.string(forType: .string) ?? "", source: ["type": "manual"], inPanel: true)
                 }
             }
         }

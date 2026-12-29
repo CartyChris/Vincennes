@@ -13,7 +13,7 @@ struct PromptsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Show", selection: $showing) { Text("Prompts").tag("prompts"); Text("Venice characters").tag("characters") }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 300).frame(height: 44)
+                .segments().frame(width: 300).frame(height: 44)
             Divider()
             if showing == "prompts" { prompts } else { characters }
         }
@@ -37,9 +37,20 @@ struct PromptsView: View {
                 }
             }.padding(20).frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .onAppear { if selected == nil, title.isEmpty, text.isEmpty { selected = studio.prompts.first?.id } }
+        .onAppear {
+            if let kept = studio.unsavedPrompt {
+                if kept.id == nil { title = kept.title; text = kept.text; studio.unsavedPrompt = nil } else { selected = kept.id }
+            } else if selected == nil, title.isEmpty, text.isEmpty { selected = studio.prompts.first?.id }
+        }
+        .onDisappear {
+            let changed = title != (current?.title ?? "") || text != (current?.body ?? "")
+            studio.unsavedPrompt = changed ? UnsavedPrompt(id: selected, title: title, text: text) : nil
+        }
         .confirmDelete($doomed, name: { $0.title }) { delete($0) }
-        .onChange(of: selected) { if let current { title = current.title; text = current.body } }
+        .onChange(of: selected) {
+            if let kept = studio.unsavedPrompt, kept.id == selected { title = kept.title; text = kept.text; studio.unsavedPrompt = nil }
+            else if let current { title = current.title; text = current.body }
+        }
     }
 
     @ViewBuilder private func rows(_ name: String, _ list: [Prompt]) -> some View {

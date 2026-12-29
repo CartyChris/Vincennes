@@ -64,7 +64,7 @@ struct StudioCommands: Commands {
             Button("Actual Size") { studio.site.current?.webView.pageZoom = 1 }.keyboardShortcut("0")
         }
         CommandMenu("Go") {
-            Button("Go to or Search…") { studio.paletteOpen.toggle() }.keyboardShortcut("k", modifiers: [.command, .shift])
+            Button("Go to or Search…") { studio.paletteOpen.toggle() }.keyboardShortcut("k", modifiers: [.command, .shift]).disabled(studio.settingsOpen)
             Divider()
             ForEach(Place.allCases) { place in Button(place.title) { studio.section = place }.keyboardShortcut(place.shortcut) }
             Divider()

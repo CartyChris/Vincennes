@@ -1,8 +1,21 @@
 import Accessibility
 import SwiftUI
 
+/// What is being typed, kept while another section or tab is on screen.
+@Observable
+final class Drafts {
+    var message = ""
+    var files: [OutgoingFile] = []
+    var goal = ""
+    var relayGoal = ""
+    var relaySteps = ["", ""]
+    /// One for each media tool.
+    var media: [String: String] = [:]
+}
+
 public struct RootView: View {
     @Bindable var studio: Studio
+    @State private var drafts = Drafts()
     public init(studio: Studio) { self.studio = studio }
 
     public var body: some View {
@@ -23,12 +36,15 @@ public struct RootView: View {
             .navigationTitle(studio.section.title)
         }
         .environment(studio)
+        .environment(drafts)
         .tint(Theme.accent)
         .overlay(alignment: .top) { NoticeView().environment(studio).animation(.snappy, value: studio.notice) }
-        .overlay { if studio.paletteOpen { CommandPalette().environment(studio) } }
+        .overlay { if studio.paletteOpen { CommandPalette().environment(studio).tint(Theme.accent) } }
         .sheet(isPresented: $studio.settingsOpen) { SettingsView().environment(studio).tint(Theme.accent) }
         .task { await studio.start() }
         .onAppear(perform: watchClipboard)
+        // The palette would stay open behind the sheet.
+        .onChange(of: studio.settingsOpen) { if studio.settingsOpen { studio.paletteOpen = false } }
         .onChange(of: studio.notice) {
             if let notice = studio.notice { AccessibilityNotification.Announcement([notice.text, notice.hint].compactMap { $0 }.joined(separator: " ")).post() }
         }
@@ -69,8 +85,7 @@ struct Sidebar: View {
                 }
                 if studio.hasKey {
                     HStack { Text("API today"); Spacer(); Text("\(Format.usd(studio.spend.usd)) of \(Format.usd(studio.settings.dailyLimitUsd))").monospacedDigit() }.font(.caption).foregroundStyle(Theme.quiet)
-                    ProgressView(value: min(studio.spend.usd, studio.settings.dailyLimitUsd), total: max(studio.settings.dailyLimitUsd, 0.01)).controlSize(.small)
-                        .accessibilityLabel("API spending today")
+                    SpendBar(part: studio.spend.usd / max(studio.settings.dailyLimitUsd, 0.01))
                 }
                 Button { studio.settingsOpen = true } label: {
                     Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -88,7 +103,7 @@ struct Sidebar: View {
     }
 }
 
-private struct NoticeView: View {
+struct NoticeView: View {
     @Environment(Studio.self) private var studio
     var body: some View {
         if let notice = studio.notice {
@@ -125,7 +140,7 @@ struct CommandPalette: View {
             Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.panelOpen = true },
             Item(id: "tab", title: "New Venice tab", detail: "⌘T", symbol: "plus.square.on.square") { studio.section = .site; studio.site.open() },
             Item(id: "clip", title: "Test the code on the clipboard", detail: "Artifact Lab", symbol: "testtube.2") {
-                if let text = NSPasteboard.general.string(forType: .string) { studio.labFromText(text, source: ["type": "manual"], inPanel: false) }
+                studio.labFromText(NSPasteboard.general.string(forType: .string) ?? "", source: ["type": "manual"], inPanel: false)
             },
             Item(id: "settings", title: "Settings", detail: "⌘,", symbol: "gearshape") { studio.settingsOpen = true },
         ]
@@ -170,7 +185,7 @@ struct CommandPalette: View {
                             if shown.isEmpty { Text("Nothing matches “\(query)”.").foregroundStyle(Theme.quiet).padding(20) }
                         }.padding(8)
                     }
-                    .frame(maxHeight: 400)
+                    .frame(maxHeight: 430)
                     .onChange(of: index) { if shown.indices.contains(index) { proxy.scrollTo(shown[index].id) } }
                 }
             }.frame(width: 600).floatingSurface().padding(.top, 70)
