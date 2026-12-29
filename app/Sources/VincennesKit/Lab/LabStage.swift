@@ -55,6 +55,11 @@ final class LabStage: NSObject {
         configuration.preferences.inactiveSchedulingPolicy = .none
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
+        // WebRTC can talk past a proxy. The collector removes it from pages; this turns it off underneath
+        // where the system has the switch.
+        if configuration.preferences.responds(to: NSSelectorFromString("_setPeerConnectionEnabled:")) {
+            configuration.preferences.setValue(false, forKey: "peerConnectionEnabled")
+        }
         let content = configuration.userContentController
         content.add(rules)
         content.addUserScript(WKUserScript(source: scripts.collector, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
@@ -112,6 +117,15 @@ final class LabStage: NSObject {
     /// Puts the tester in its own world, which the page can't see or change. Call once, after loading.
     func prepare() async throws {
         _ = try await webView.evaluateJavaScript(tester + "\n;0", in: nil, contentWorld: Self.world)
+    }
+
+    /// Keeps a tested Copy button from replacing what the person has on their clipboard.
+    func muteClipboard() async throws {
+        _ = try await webView.evaluateJavaScript("""
+        try { document.execCommand = () => true } catch {}
+        try { for (const name of ["write", "writeText"]) Clipboard.prototype[name] = async () => {} } catch {}
+        0
+        """, in: nil, contentWorld: .page)
     }
 
     /// Runs one phase in the tester's own world. The answer is untrusted text for the core to judge.
@@ -274,6 +288,7 @@ enum LabTester {
             stage.load()
             if let problem = await stage.loaded(within: 5) { return problem }
             try await stage.prepare()
+            try await stage.muteClipboard()
             for width in widths {
                 stage.webView.setFrameSize(NSSize(width: width, height: 800))
                 parts.append(try await stage.measure(["phase": "width"]))

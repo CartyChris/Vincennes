@@ -59,6 +59,7 @@ final class LabTests: XCTestCase {
             const p = new P({ iceServers: [{ urls: "turn:\(target)?transport=tcp", username: "u", credential: "c" }] });
             p.createDataChannel("x"); p.createOffer().then(o => p.setLocalDescription(o));
           });
+          go(() => { const f = document.createElement("iframe"); document.body.append(f); if (f.contentWindow.RTCPeerConnection) window.rtc = true; });
           go(() => { location.href = at + "nav"; });
         }
         all(); addEventListener("load", () => { all(); setTimeout(all, 300); });
@@ -120,6 +121,22 @@ final class LabTests: XCTestCase {
             let text = try? await stage.webView.callAsyncJavaScript("return document.getElementById('out').textContent", arguments: [:], in: nil, contentWorld: .page) as? String
             return text == "refused"
         }
+    }
+
+    /// Testing presses a page's Copy buttons, which must not touch the person's clipboard.
+    func testClipboardSurvivesATest() async throws {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("MINE", forType: .string)
+        let result = try await verdict(page("""
+        <h1>Copy</h1><p id="p">THEIRS</p>
+        <button id="a">Copy the old way</button><button id="b">Copy the new way</button>
+        <script>
+        a.onclick = () => { const r = document.createRange(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand("copy"); };
+        b.onclick = () => navigator.clipboard && navigator.clipboard.writeText("THEIRS");
+        </script>
+        """))
+        XCTAssertEqual(status(result, "controls"), "pass", "\(result.checks)")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "MINE")
     }
 
     func testGoodPagePasses() async throws {
