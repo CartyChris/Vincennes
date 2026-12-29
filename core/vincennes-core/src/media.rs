@@ -4,7 +4,7 @@
 
 use crate::chats::decode;
 use crate::error::{Code, CoreError, Result};
-use crate::llm::limit;
+use crate::llm::{limit, Budget};
 use crate::util::{clean, lock, new_id, now};
 use crate::venice::Body;
 use crate::Inner;
@@ -191,12 +191,12 @@ impl Inner {
         self.model(model)?.unit_usd
     }
 
-    pub async fn make_images(&self, args: ImageArgs) -> Result<Vec<Asset>> {
+    /// `budget` is that of the run that asks for it, if one does.
+    pub async fn make_images(&self, args: ImageArgs, budget: Option<&Budget>) -> Result<Vec<Asset>> {
         required(&args.prompt, "a prompt")?;
         required(&args.model, "a model")?;
         let variants = args.variants.unwrap_or(1).clamp(1, 4);
         let cost = self.unit_price(&args.model).map(|c| c * f64::from(variants));
-        self.check_day(cost.unwrap_or(0.0))?;
         let mut body =
             json!({"model": args.model, "prompt": args.prompt, "safe_mode": args.safe_mode.unwrap_or(true), "return_binary": false});
         let extras = [
@@ -211,8 +211,7 @@ impl Inner {
         for (key, value) in extras.into_iter().filter(|(_, v)| !v.is_null()) {
             body[key] = value;
         }
-        let v = self.venice.post("/image/generate", Body::Json(body)).await?;
-        self.store.add_spend(cost)?;
+        let v = self.paid(budget, cost.unwrap_or(0.0), cost.is_some(), self.venice.post("/image/generate", Body::Json(body))).await?;
 
         let mut out = Vec::new();
         let list = [&v["images"], &v["data"]].into_iter().find_map(Value::as_array);
@@ -263,9 +262,7 @@ impl Inner {
     }
 
     async fn image_from(&self, path: &str, body: Body, cost: Option<f64>, prompt: &str, model: &str) -> Result<Asset> {
-        self.check_day(cost.unwrap_or(0.0))?;
-        let (_, data) = self.venice.post_file(path, body, MAX_IMAGE).await?;
-        self.store.add_spend(cost)?;
+        let (_, data) = self.paid(None, cost.unwrap_or(0.0), cost.is_some(), self.venice.post_file(path, body, MAX_IMAGE)).await?;
         self.keep_asset("image", data, prompt, model).await
     }
 
@@ -276,7 +273,6 @@ impl Inner {
             return Err(CoreError::invalid("Speech can be at most 4,096 characters at a time."));
         }
         let cost = self.model(&args.model).and_then(|m| m.input_usd_per_m).map(|p| p * length as f64 / 1e6);
-        self.check_day(cost.unwrap_or(0.0))?;
         let mut body = json!({"input": args.text, "model": args.model});
         if let Some(voice) = &args.voice {
             body["voice"] = json!(voice);
@@ -284,8 +280,8 @@ impl Inner {
         if let Some(speed) = args.speed {
             body["speed"] = json!(speed);
         }
-        let (_, data) = self.venice.post_file("/audio/speech", Body::Json(body), MAX_AUDIO).await?;
-        self.store.add_spend(cost)?;
+        let call = self.venice.post_file("/audio/speech", Body::Json(body), MAX_AUDIO);
+        let (_, data) = self.paid(None, cost.unwrap_or(0.0), cost.is_some(), call).await?;
         self.keep_asset("audio", data, &args.text, &args.model).await
     }
 
@@ -294,10 +290,9 @@ impl Inner {
         if data.is_empty() || data.len() > MAX_AUDIO {
             return Err(CoreError::invalid("A recording can be at most 64 MB."));
         }
-        self.check_day(0.0)?;
         let fields = vec![("model", model.to_owned()), ("response_format", "json".to_owned())];
-        let v = self.venice.post("/audio/transcriptions", Body::Form("file", clean(name, 200), mime.to_owned(), data, fields)).await?;
-        self.store.add_spend(None)?;
+        let form = Body::Form("file", clean(name, 200), mime.to_owned(), data, fields);
+        let v = self.paid(None, 0.0, false, self.venice.post("/audio/transcriptions", form)).await?;
         Ok(json!({"text": v["text"].as_str().unwrap_or("")}))
     }
 
@@ -351,21 +346,20 @@ impl Inner {
         args["kind"] = json!(kind);
         let price = self.quote(&args).await?;
         let confirmed = args["confirmed_usd"].as_f64();
-        if price != Some(0.0) && confirmed.is_none_or(|c| price.is_some_and(|p| c + 1e-9 < p)) {
-            let text = price.map_or("Venice gave no price for this, so it needs your confirmation.".into(), |p| {
+        if price != Some(0.0) && confirmed.zip(price).is_none_or(|(c, p)| c + 1e-9 < p) {
+            let text = price.map_or("Venice gave no price for this, so it wasn't started.".into(), |p| {
                 format!("This costs ${p:.2}, which is more than was confirmed.")
             });
             return Err(limit(text));
         }
-        self.check_day(price.unwrap_or(0.0))?;
         let keys: &[&str] = if kind == "video" {
             &["prompt", "aspect_ratio", "resolution", "seed", "negative_prompt", "audio", "image_url", "end_image_url"]
         } else {
             &["prompt", "force_instrumental", "lyrics_prompt", "lyrics_optimizer", "loop", "voice", "language_code", "speed"]
         };
         body.as_object_mut().into_iter().for_each(|b| b.extend(pick(&args, keys)));
-        let v = self.venice.post(&format!("{path}/queue"), Body::Json(body)).await?;
-        self.store.add_spend(price)?;
+        let path = format!("{path}/queue");
+        let v = self.paid(None, price.unwrap_or(0.0), price.is_some(), self.venice.post(&path, Body::Json(body))).await?;
         let queue_id = v["queue_id"]
             .as_str()
             .filter(|q| !q.is_empty())

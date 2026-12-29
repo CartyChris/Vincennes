@@ -1,7 +1,7 @@
 //! One chat call: limits, streaming, usage and cost.
 
 use crate::error::{Code, CoreError, Result};
-use crate::models::Model;
+use crate::models::{self, Model, Rate};
 use crate::settings::WebSearch;
 use crate::sse::Sse;
 use crate::util::{clean, lock, tokens};
@@ -147,7 +147,10 @@ impl Budget {
 
     /// Would `extra` more dollars still be allowed?
     pub fn check(&self, extra: f64) -> Result<()> {
-        let (output, usd) = self.left();
+        self.allows(self.left(), extra)
+    }
+
+    fn allows(&self, (output, usd): (u64, f64), extra: f64) -> Result<()> {
         if output == 0 {
             return Err(limit(format!("The run reached its limit of {} output tokens.", self.limits.max_output_tokens)));
         }
@@ -158,26 +161,50 @@ impl Budget {
     }
 
     fn left(&self) -> (u64, f64) {
-        let used = lock(&self.used);
+        self.left_of(&lock(&self.used))
+    }
+
+    fn left_of(&self, used: &Used) -> (u64, f64) {
         let output: u64 = used.total.output_tokens + used.live.values().map(|l| l.0).sum::<u64>();
         let usd: f64 = used.total.cost_usd + used.live.values().map(|l| l.1).sum::<f64>();
         (self.limits.max_output_tokens.saturating_sub(output), self.limits.max_usd - usd)
     }
 
-    pub fn add(&self, usage: Usage, cost: Option<f64>) {
+    fn reserve(&self, id: u64, usd: f64) -> Result<()> {
         let mut used = lock(&self.used);
-        used.total.input_tokens += usage.input_tokens;
-        used.total.output_tokens += usage.output_tokens;
-        used.total.cost_usd += cost.unwrap_or(0.0);
-        used.total.unpriced_calls += u32::from(cost.is_none());
+        self.allows(self.left_of(&used), usd)?;
+        used.live.insert(id, (0, usd));
+        Ok(())
+    }
+
+    /// Replaces what a call had reserved by what it cost, if anything.
+    fn close(&self, id: u64, charge: Option<Charge>) {
+        let mut used = lock(&self.used);
+        used.live.remove(&id);
+        if let Some(charge) = charge {
+            used.total.input_tokens += charge.usage.input_tokens;
+            used.total.output_tokens += charge.usage.output_tokens;
+            used.total.cost_usd += charge.usd;
+            used.total.unpriced_calls += u32::from(!charge.priced);
+        }
     }
 }
 
-/// Counts a call while it streams, for its run and for the day, and stops counting when dropped.
-struct Meter<'a> {
+/// What a call cost. Without a listed price, `usd` is an estimate.
+#[derive(Clone, Copy)]
+struct Charge {
+    usage: Usage,
+    usd: f64,
+    priced: bool,
+}
+
+/// Holds money for a call while it runs, for its run and for the day, and lets go when dropped.
+pub struct Meter<'a> {
     id: u64,
     inner: &'a Inner,
     budget: Option<&'a Budget>,
+    /// Charged if the call is dropped midway, because Venice may already have done the work.
+    midway: Option<Charge>,
 }
 
 impl Meter<'_> {
@@ -187,31 +214,76 @@ impl Meter<'_> {
             lock(&budget.used).live.insert(self.id, (output, usd));
         }
     }
+
+    /// Puts the real cost in the place of the held amount in one step, so that no other call sees neither or both.
+    fn close(&mut self, charge: Option<Charge>) -> Result<()> {
+        self.midway = None;
+        let mut day = lock(&self.inner.day_live);
+        if let Some(budget) = self.budget {
+            budget.close(self.id, charge);
+        }
+        let saved = charge.map_or(Ok(()), |c| self.inner.store.add_spend(c.usd, c.priced));
+        day.remove(&self.id);
+        saved
+    }
 }
 
 impl Drop for Meter<'_> {
     fn drop(&mut self) {
-        lock(&self.inner.day_live).remove(&self.id);
-        if let Some(budget) = self.budget {
-            lock(&budget.used).live.remove(&self.id);
-        }
+        let _ = self.close(self.midway);
     }
 }
 
 impl Inner {
     /// Dollars left today, counting calls still running.
     pub fn day_left(&self) -> Result<f64> {
-        let live: f64 = lock(&self.day_live).values().sum();
-        Ok(lock(&self.settings).daily_limit_usd - self.store.spent_today()?.usd - live)
+        self.day_left_of(&lock(&self.day_live))
+    }
+
+    /// Takes the locked calls, so that none can end between the two sums.
+    fn day_left_of(&self, live: &HashMap<u64, f64>) -> Result<f64> {
+        let limit = lock(&self.settings).daily_limit_usd;
+        Ok(limit - self.store.spent_today()?.usd - live.values().sum::<f64>())
     }
 
     pub fn check_day(&self, extra: f64) -> Result<()> {
-        let left = self.day_left()?;
+        self.day_allows(self.day_left()?, extra)
+    }
+
+    fn day_allows(&self, left: f64, extra: f64) -> Result<()> {
         if left <= 0.0 || extra > left {
             let most = lock(&self.settings).daily_limit_usd;
             return Err(limit(format!("This would go past your daily limit of ${most:.2}.")).hint("You can change the limit in Settings."));
         }
         Ok(())
+    }
+
+    /// Holds an amount before a call is sent, or says which limit is in the way.
+    pub fn reserve<'a>(&'a self, budget: Option<&'a Budget>, usd: f64) -> Result<Meter<'a>> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut day = lock(&self.day_live);
+        self.day_allows(self.day_left_of(&day)?, usd)?;
+        budget.map_or(Ok(()), |b| b.reserve(id, usd))?;
+        day.insert(id, usd);
+        Ok(Meter { id, inner: self, budget, midway: None })
+    }
+
+    /// Sends one call with a price that is known beforehand. It is charged when it succeeds and when
+    /// it is stopped midway, and not when Venice refuses it.
+    pub async fn paid<T>(
+        &self,
+        budget: Option<&Budget>,
+        usd: f64,
+        priced: bool,
+        call: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let charge = Charge { usage: Usage::default(), usd, priced };
+        let mut meter = self.reserve(budget, usd)?;
+        meter.midway = Some(charge);
+        let done = call.await;
+        meter.close(done.is_ok().then_some(charge))?;
+        done
     }
 }
 
@@ -336,27 +408,31 @@ pub async fn ask(
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(&str, &str) + Send),
 ) -> (Reply, Result<()>) {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut reply = Reply::default();
     let model = inner.model(&call.model);
+    let rate = models::rate(&lock(&inner.models), &call.model);
     let input = tokens(call.messages.iter().chain(&call.tools).map(chars).sum());
-    let price = |output: u64| model.as_ref().and_then(|m| m.cost(input, output)).unwrap_or(0.0);
+    let price = |output: u64| rate.cost(input, output);
 
-    let start = async {
-        inner.check_day(price(0))?;
-        budget.map_or(Ok(()), |b| b.check(price(0)))?;
-        let (cap, ours) = output_cap(call, model.as_ref(), budget, inner.day_left()?, price(0))?;
-        let meter = Meter { id: NEXT.fetch_add(1, Ordering::Relaxed), inner, budget };
-        meter.set(0, price(0));
-        let venice_prompt = lock(&inner.settings).include_venice_system_prompt;
-        let response = or_cancel(cancel, inner.venice.chat(request(call, cap, venice_prompt))).await?;
-        Ok((meter, response, ours))
+    let start = || {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let meter = inner.reserve(budget, price(0))?;
+        let (cap, ours) = output_cap(call, model.as_ref(), rate, budget, inner.day_left()?)?;
+        Ok((meter, cap, ours))
     };
-    let (meter, response, ours) = match start.await {
+    let (mut meter, cap, ours) = match start() {
         Ok(started) => started,
         Err(error) => return (reply, Err(error)),
     };
-    let mut result = stream(inner, &mut reply, response, &meter, &price, cancel, on_delta).await;
+    let venice_prompt = lock(&inner.settings).include_venice_system_prompt;
+    let mut result = match or_cancel(cancel, inner.venice.chat(request(call, cap, venice_prompt))).await {
+        Ok(response) => stream(inner, &mut reply, response, &meter, &price, cancel, on_delta).await,
+        // Venice may have read the question already, so its input is counted below.
+        Err(error) if error.code == Code::Cancelled => Err(error),
+        Err(error) => return (reply, Err(error)),
+    };
     if result.is_ok() && ours && reply.finish.as_deref() == Some("length") {
         result = Err(budget.map_or(Ok(()), |b| b.check(0.0)).err().unwrap_or_else(|| limit("The answer reached the limit that was left.")));
     }
@@ -364,25 +440,22 @@ pub async fn ask(
     if !reply.measured {
         reply.usage = Usage { input_tokens: input, output_tokens: tokens(reply.written()), cached_tokens: 0 };
     }
-    reply.cost = model.and_then(|m| m.cost(reply.usage.input_tokens, reply.usage.output_tokens));
-    drop(meter);
-    if let Some(budget) = budget {
-        budget.add(reply.usage, reply.cost);
-    }
-    let saved = inner.store.add_spend(reply.cost);
+    let usd = rate.cost(reply.usage.input_tokens, reply.usage.output_tokens);
+    reply.cost = Some(usd);
+    let saved = meter.close(Some(Charge { usage: reply.usage, usd, priced: rate.known }));
     (reply, result.and(saved))
 }
 
 /// The most the model may write, and whether that is less than it would otherwise have had.
-fn output_cap(call: &Call, model: Option<&Model>, budget: Option<&Budget>, day_left: f64, input_cost: f64) -> Result<(Option<u64>, bool)> {
+fn output_cap(call: &Call, model: Option<&Model>, rate: Rate, budget: Option<&Budget>, day_left: f64) -> Result<(Option<u64>, bool)> {
     let (mut left, mut usd) = (u64::MAX, day_left);
     if let Some(budget) = budget {
         let (output, run_usd) = budget.left();
         left = output;
         usd = usd.min(run_usd);
     }
-    if let Some(price) = model.and_then(|m| m.output_usd_per_m).filter(|p| *p > 0.0) {
-        left = left.min(((usd - input_cost).max(0.0) / price * 1e6) as u64);
+    if rate.output > 0.0 {
+        left = left.min((usd.max(0.0) / rate.output * 1e6) as u64);
     }
     if left == 0 {
         return Err(limit("There isn't enough left in your spending limit for an answer."));
@@ -410,7 +483,6 @@ async fn stream(
     let mut waiting = (String::new(), String::new());
     let mut flush_at: Option<Instant> = None;
     let mut flushed = Instant::now() - FLUSH;
-    let day_left = inner.day_left()?;
     let result = loop {
         let data = tokio::select! {
             biased;
@@ -464,11 +536,9 @@ async fn stream(
         if reply.written() > MAX_ANSWER {
             break Err(limit("The answer grew too long."));
         }
-        if let Some(Err(error)) = meter.budget.map(|b| b.check(0.0)) {
+        // Both sums include every other call that is running now.
+        if let Err(error) = meter.budget.map_or(Ok(()), |b| b.check(0.0)).and_then(|()| inner.check_day(0.0)) {
             break Err(error);
-        }
-        if price(output) >= day_left + price(0) {
-            break Err(inner.check_day(0.0).err().unwrap_or_else(|| limit("You reached your daily limit.")));
         }
     };
     if !(waiting.0.is_empty() && waiting.1.is_empty()) {
@@ -520,7 +590,7 @@ mod tests {
         b.step().unwrap();
         assert!(b.step().unwrap_err().message.contains("1 steps"));
         assert!(b.check(0.6).unwrap_err().message.contains("$0.50"));
-        b.add(Usage { output_tokens: 10, ..Usage::default() }, None);
+        b.close(0, Some(Charge { usage: Usage { output_tokens: 10, ..Usage::default() }, usd: 0.0, priced: false }));
         assert!(b.check(0.0).unwrap_err().message.contains("10 output tokens"));
         assert_eq!(b.usage().unpriced_calls, 1);
     }

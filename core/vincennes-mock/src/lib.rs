@@ -3,7 +3,8 @@
 //! It listens on 127.0.0.1 only and never opens a connection of its own.
 //!
 //! Failures can be chosen with [`MockHandle::fail_next`] or with these model ids:
-//! `fail-<status>`, `flaky-<status>` (fails twice, then answers), `cut-stream`, `bad-sse`, `slow`.
+//! `fail-<status>`, `flaky-<status>` (fails twice, then answers), `cut-stream`, `bad-sse`, `slow`,
+//! `broken-link` (an image that can't be fetched), `no-price` (a quote without a price).
 
 mod catalog;
 mod media;
@@ -28,13 +29,15 @@ const MAX_BODY: usize = 64 * 1024 * 1024;
 pub struct Options {
     /// Pause between streamed pieces.
     pub chunk_delay: Duration,
+    /// Pause before any answer to a POST begins.
+    pub answer_delay: Duration,
     /// How often a video or music job answers PROCESSING before it is done.
     pub processing_rounds: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { chunk_delay: Duration::ZERO, processing_rounds: 2 }
+        Self { chunk_delay: Duration::ZERO, answer_delay: Duration::ZERO, processing_rounds: 2 }
     }
 }
 
@@ -223,6 +226,9 @@ async fn connection(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
             Some(state.fail_next.remove(0))
         }
     };
+    if request.method == "POST" && !shared.options.answer_delay.is_zero() {
+        tokio::time::sleep(shared.options.answer_delay).await;
+    }
     let response = if let Some(status) = failing {
         failure(status, &request)
     } else if request.path == "/chat/completions" {
@@ -255,6 +261,9 @@ fn route(request: &Request, shared: &Shared) -> Response {
         }
         ("GET", "/image/styles") => ok(json!({"object": "list", "data": ["Paper cut", "Ink wash", "Blueprint"]})),
         ("GET", "/characters") => ok(characters(&request.query)),
+        ("POST", "/image/generate") if body["model"] == "broken-link" => {
+            ok(json!({"images": [{"url": format!("{}/files/missing", shared.base_url)}]}))
+        }
         ("POST", "/image/generate") => {
             let count = body["variants"].as_u64().unwrap_or(1).clamp(1, 4);
             let (width, height) = match body["aspect_ratio"].as_str() {
@@ -283,6 +292,7 @@ fn route(request: &Request, shared: &Shared) -> Response {
         ("POST", "/augment/scrape") => ok(
             json!({"url": text("url"), "format": "markdown", "content": "# Practice page\n\nTwenty percent is common for good service."}),
         ),
+        ("POST", "/video/quote" | "/audio/quote") if body["model"] == "no-price" => ok(json!({})),
         ("POST", "/video/quote") => ok(json!({"quote": 0.05 * digits(&text("duration")).max(1.0)})),
         ("POST", "/audio/quote") => ok(json!({"quote": 0.12})),
         ("POST", "/video/queue" | "/audio/queue") => {

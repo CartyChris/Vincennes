@@ -9,11 +9,13 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type Files = BTreeMap<String, String>;
 
 pub const MAX_FILES: usize = 40;
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_EXPORT: usize = 64 * 1024 * 1024;
 const MAX_PIECES: usize = 200;
 const MAX_TEXT: usize = 8 * 1024 * 1024;
 
@@ -554,18 +556,31 @@ fn is_script(path: &str) -> bool {
     matches!(ext(path), "js" | "mjs" | "ts" | "tsx" | "jsx")
 }
 
+fn too_large() -> CoreError {
+    CoreError::invalid("This artifact is too large to save as one page.")
+}
+
 fn module_code(files: &Files, path: &str) -> Result<String> {
+    // Each import of a stylesheet holds the whole of it, so the sum is watched on the way.
+    let size = AtomicUsize::new(0);
     let resolve = |target: &str| {
         let found = find_module(files, path, target)?;
         let source = &files[&found];
+        if size.fetch_add(source.len(), Ordering::Relaxed) > MAX_EXPORT {
+            return None;
+        }
         Some(match ext(&found) {
             "css" => data_url("text/css", source.as_bytes()),
             "json" => data_url("application/json", source.as_bytes()),
             _ => format!("#app/{found}"),
         })
     };
-    transpile::convert(path, &files[path], &resolve)
-        .map_err(|e| CoreError::invalid(format!("{path} has a mistake, so it can't be exported: {e}")))
+    let code = transpile::convert(path, &files[path], &resolve)
+        .map_err(|e| CoreError::invalid(format!("{path} has a mistake, so it can't be exported: {e}")))?;
+    if size.into_inner() > MAX_EXPORT || code.len() > MAX_EXPORT {
+        return Err(too_large());
+    }
+    Ok(code)
 }
 
 const LIBRARIES: &[(&str, &str)] = &[
@@ -589,6 +604,10 @@ fn import_map(files: &Files) -> Result<String> {
         imports.insert(format!("./{path}"), url.clone());
         imports.insert(format!("#app/{path}"), url);
         all.push_str(&code);
+        // Each module is in the map twice.
+        if all.len() * 2 > MAX_EXPORT {
+            return Err(too_large());
+        }
     }
     all.extend(files.iter().filter(|(p, _)| ext(p) == "html").map(|(_, s)| s.as_str()));
     let uses = |name: &str| all.contains(&format!("\"{name}\"")) || all.contains(&format!("'{name}'"));
@@ -619,7 +638,7 @@ pub fn export_html(title: &str, kind: Kind, entry: &str, files: &Files) -> Resul
             escape(title)
         )
     };
-    Ok(match kind {
+    let html = match kind {
         Kind::Html => {
             let mut html = source.clone();
             for (path, text) in files.iter().filter(|(p, _)| *p != entry) {
@@ -634,7 +653,11 @@ pub fn export_html(title: &str, kind: Kind, entry: &str, files: &Files) -> Resul
                 for quote in ['"', '\''] {
                     for prefix in ["", "./", "/"] {
                         for key in ["href", "src"] {
-                            html = html.replace(&format!("{key}={quote}{prefix}{path}{quote}"), &format!("{key}={quote}{url}{quote}"));
+                            let link = format!("{key}={quote}{prefix}{path}{quote}");
+                            if html.len() + html.matches(&link).count() * url.len() > MAX_EXPORT {
+                                return Err(too_large());
+                            }
+                            html = html.replace(&link, &format!("{key}={quote}{url}{quote}"));
                         }
                     }
                 }
@@ -682,7 +705,11 @@ pub fn export_html(title: &str, kind: Kind, entry: &str, files: &Files) -> Resul
                 _ => html,
             }
         }
-    })
+    };
+    if html.len() > MAX_EXPORT {
+        return Err(too_large());
+    }
+    Ok(html)
 }
 
 pub fn file_name(title: &str) -> String {
@@ -921,6 +948,27 @@ mod tests {
         ] {
             let html = export_html("T", kind, name, &[(name.to_owned(), "x".to_owned())].into()).unwrap();
             assert!(!html.contains("=\"/"), "{html}");
+        }
+    }
+
+    #[test]
+    fn an_export_cannot_grow_without_bound() {
+        let big = |name: &str, entry: (&str, String)| -> Files {
+            [(name.to_owned(), "x".repeat(MAX_FILE_BYTES)), (entry.0.to_owned(), entry.1)].into()
+        };
+        for (kind, files) in [
+            (Kind::Html, big("a.svg", ("index.html", "<img src=\"a.svg\">".repeat(200)))),
+            (Kind::Js, big("a.css", ("index.js", "import './a.css';\n".repeat(200)))),
+        ] {
+            let entry = files.keys().find(|k| k.starts_with("index")).unwrap();
+            let error = export_html("T", kind, entry, &files).unwrap_err();
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (crate::error::Code::Invalid, "This artifact is too large to save as one page.")
+            );
+            let few: Files =
+                files.iter().map(|(k, v)| (k.clone(), v.chars().take(if k == entry { 19 } else { usize::MAX }).collect())).collect();
+            assert!(export_html("T", kind, entry, &few).is_ok());
         }
     }
 

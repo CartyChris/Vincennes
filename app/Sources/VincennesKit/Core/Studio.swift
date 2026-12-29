@@ -85,6 +85,8 @@ public final class Studio {
 
     private(set) var scripts: LabScripts?
     private var noticeTask: Task<Void, Never>?
+    /// Counts what the person opened, so that a slow answer can't replace a newer choice.
+    private var opened = 0
 
     public var isPractice: Bool { info?.practice ?? false }
 
@@ -111,6 +113,8 @@ public final class Studio {
         } catch { fail(error) }
         if hasKey { await refreshModels(quietly: true) }
         if let home = URL(string: settings.homeUrl) { site.home = home }
+        // A relay that was testing when the app quit picks up where it was.
+        if let relay, relay.state == "testing", let made = artifacts.first(where: { $0.id == relay.artifact }) { test(made) }
     }
 
     func reloadLists() async throws {
@@ -246,7 +250,12 @@ public final class Studio {
 
     func openChat(_ id: String) {
         section = .chats
-        act { bridge in self.chat = try await bridge.call("chat.get", ["id": .string(id)]) }
+        opened += 1
+        let mine = opened
+        act { bridge in
+            let found: Chat = try await bridge.call("chat.get", ["id": .string(id)])
+            if mine == self.opened { self.chat = found }
+        }
     }
 
     func newChat(system: String? = nil, model: String? = nil, persona: Persona? = nil) {
@@ -317,7 +326,12 @@ public final class Studio {
     func openRun(_ id: String) {
         section = .runs
         newRunOpen = false
-        act { bridge in self.run = try await bridge.call("run.get", ["id": .string(id)]) }
+        opened += 1
+        let mine = opened
+        act { bridge in
+            let found: Run = try await bridge.call("run.get", ["id": .string(id)])
+            if mine == self.opened { self.run = found }
+        }
     }
 
     func decide(_ approval: Approval, _ decision: String) {
@@ -336,8 +350,12 @@ public final class Studio {
     }
 
     func openArtifact(_ id: String, inPanel: Bool = false) {
+        opened += 1
+        let mine = opened
         act { bridge in
-            self.artifact = try await bridge.call("artifact.get", ["id": .string(id)])
+            let found: Artifact = try await bridge.call("artifact.get", ["id": .string(id)])
+            guard mine == self.opened else { return }
+            self.artifact = found
             if inPanel { self.panelTab = .lab; self.panelOpen = true } else { self.section = .lab }
         }
     }
@@ -381,11 +399,13 @@ public final class Studio {
     func test(_ artifact: Artifact, version: Int? = nil) {
         guard !testing.contains(artifact.id) else { return }
         testing.insert(artifact.id)
-        act { bridge in
-            defer { self.testing.remove(artifact.id) }
-            let verdict = try await self.verdict(for: artifact.id, version: version ?? artifact.current)
+        let number = version ?? artifact.current
+        act { _ in
+            let outcome: Result<Verdict, Error>
+            do { outcome = .success(try await self.verdict(for: artifact.id, version: number)) } catch { outcome = .failure(error) }
+            self.testing.remove(artifact.id)
             await self.reloadArtifacts()
-            await self.advanceRelay(artifact: artifact.id, verdict: verdict)
+            await self.advanceRelay(artifact: artifact.id, version: number, verdict: try outcome.get())
         }
     }
 
@@ -399,14 +419,18 @@ public final class Studio {
 
     private func answerLab(_ request: String, artifact: String, version: Int) {
         act { bridge in
-            guard let scripts = self.scripts else { return }
+            guard let scripts = self.scripts else {
+                try? await bridge.run("lab.answer", ["request": .string(request), "error": "the Lab isn't ready"])
+                return
+            }
+            // The run may have been stopped meanwhile. Then nobody waits for the answer, and that's fine.
             do {
                 let opening: LabOpening = try await bridge.call("lab.open", ["artifact": .string(artifact), "version": .number(Double(version))])
                 let raw = await LabTester.run(opening: opening, scripts: scripts, bridge: bridge)
-                try await bridge.run("lab.answer", ["request": .string(request), "raw": raw])
-                try await bridge.run("lab.close", ["session": .string(opening.session)])
+                try? await bridge.run("lab.answer", ["request": .string(request), "raw": raw])
+                try? await bridge.run("lab.close", ["session": .string(opening.session)])
             } catch {
-                try await bridge.run("lab.answer", ["request": .string(request), "error": .string(error.localizedDescription)])
+                try? await bridge.run("lab.answer", ["request": .string(request), "error": .string(error.localizedDescription)])
             }
             await self.reloadArtifacts()
         }
@@ -459,8 +483,7 @@ public final class Studio {
     }
 
     func pasteRelayStep() {
-        guard let relay, let step = relay.currentStep else { return }
-        paste(step.prompt)
+        guard let relay, let step = relay.currentStep, paste(step.prompt) else { return }
         act { bridge in self.relay = try await bridge.call("relay.sent", ["id": .string(relay.id)]) }
     }
 
@@ -481,8 +504,10 @@ public final class Studio {
         }
     }
 
-    private func advanceRelay(artifact: String, verdict: Verdict) async {
+    private func advanceRelay(artifact: String, version: Int, verdict: Verdict) async {
         guard let bridge, let relay, relay.state == "testing", relay.artifact == artifact else { return }
+        // Venice's newer answer may have arrived while an older version was being tested.
+        if let fresh = artifacts.first(where: { $0.id == artifact }), fresh.current != version { return test(fresh) }
         do {
             self.relay = try await bridge.call("relay.tested", ["id": .string(relay.id), "verdict": verdict.json])
         } catch { fail(error) }
@@ -497,10 +522,17 @@ public final class Studio {
     // MARK: The site
 
     /// Types into whatever field the person last clicked on Venice's page. Never sends.
-    func paste(_ text: String) {
+    @discardableResult
+    func paste(_ text: String) -> Bool {
         section = .site
-        clipboard.ignoreNext { site.paste(text) }
+        var pasted = false
+        clipboard.ignoreNext { pasted = site.paste(text) }
+        guard pasted else {
+            say("Open Venice in this tab first.", hint: "Vincennes only pastes into Venice's own site.", isError: true)
+            return false
+        }
         say("Pasted. Check it, then press Send in Venice.", hint: "Nothing there? Click Venice's message box and press ⌘V: the text is on your clipboard.")
+        return true
     }
 }
 

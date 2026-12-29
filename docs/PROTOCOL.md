@@ -93,7 +93,10 @@ When an assistant message finishes, its runnable code blocks become artifacts (s
 
 Events: `run.updated {run: Run}` on structural change (at most 10 a second, last one always sent), `run.delta {run, lane, step, text}`.
 
-`read_page` asks once per host, `make_image` asks when it would spend money. Everything else in the list is free of side effects outside the app.
+`web_search` asks before each search, `read_page` before a page on a host that has no answer yet, and `make_image` before each image unless its price is $0. "Allow for this run" (`always_this_run`) stops the questions for the rest of the run: for that tool, or for `read_page` only for that host. Refusing a host also holds for the rest of the run. Everything else in the list is free of side effects outside the app.
+Searching and reading are not in Venice's model catalogue, so each counts as $0.01 (`cost_usd` in the `Approval`) and also in `unpriced_calls`.
+
+**Money.** The limits of a run and of the day include the calls that are running now. An image, a lookup or another media call reserves its price before it is sent. A call stopped midway is still counted: a chat with its input and what arrived, any other call with its full price. A text model without a listed price is held to the limits, and recorded in `cost_usd`, at the dearest text price in the catalogue, or at $15 per million input and $75 per million output tokens if the catalogue has none; the call is also counted in `unpriced_calls`.
 
 ### Artifacts and the Lab
 `Artifact`: `{id, title, kind:"html"|"react"|"svg"|"markdown"|"js"|"css"|"json"|"text", entry, source:{type:"chat"|"run"|"site"|"file"|"manual", ...}, versions:[{number, note, created_at, report?:Verdict}], current, created_at, updated_at}`
@@ -109,7 +112,7 @@ Events: `run.updated {run: Run}` on structural change (at most 10 a second, last
 | `artifact.rename` / `artifact.delete` | `{id, title}` / `{id}` | `Artifact` / `{}` |
 | `artifact.restore` | `{id, version}` | `Artifact` |
 | `artifact.diff` | `{id, a, b}` | `[{path, unified}]` |
-| `artifact.export_html` | `{id, version?}` | `{html, filename}` self-contained |
+| `artifact.export_html` | `{id, version?}` | `{html, filename}` self-contained; `invalid` above 64 MiB |
 | `lab.scripts` | | `{collector, tester}`: the texts of `lab/collector.js` and `lab/tester.js` |
 | `lab.open` | `{artifact, version?, network?}` | `{session, url, network, cdn_hosts: [string]}`: the hosts the page may load from when `network` is `"cdn"`, else empty |
 | `lab.close` | `{session}` | `{}` |
@@ -136,7 +139,7 @@ The core prepares prompts. The person pastes, presses Send on Venice's page and 
 `Relay`: `{id, kind, goal, state:"ready"|"waiting_copy"|"testing"|"done", step, steps:[{title, prompt, answer?}], artifact?, round, created_at}`
 
 ### Media
-All async. Money is spent only after the shell has shown the price and the person confirmed (`confirmed_usd` must be at least the quote, else `limit`).
+All async. Video and music start only after the shell has shown the price and the person confirmed it: `confirmed_usd` must be at least a fresh quote, else `limit`, and without a quote nothing starts. The other calls are paid too, except `media.quote` and `media.styles`, and start at once, within the daily limit.
 | cmd | args | value |
 |---|---|---|
 | `media.image` | `{prompt, model, negative_prompt?, aspect_ratio?, width?, height?, variants?, seed?, style?, safe_mode?: true}` | `[Asset]` |

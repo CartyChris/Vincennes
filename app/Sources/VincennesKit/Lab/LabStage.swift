@@ -25,6 +25,8 @@ final class LabStage: NSObject {
 
     @ObservationIgnored let webView: WKWebView
     @ObservationIgnored private let opening: LabOpening
+    @ObservationIgnored private let tester: String
+    @ObservationIgnored private var received = 0
     @ObservationIgnored private var firstLoad = true
     @ObservationIgnored private var loadWaiters: [CheckedContinuation<String?, Never>] = []
     @ObservationIgnored private var finished: String??
@@ -56,7 +58,7 @@ final class LabStage: NSObject {
         let content = configuration.userContentController
         content.add(rules)
         content.addUserScript(WKUserScript(source: scripts.collector, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-        content.addUserScript(WKUserScript(source: scripts.tester, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
+        tester = scripts.tester
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
         super.init()
         content.add(LabLogReceiver(stage: self), contentWorld: .page, name: "lab")
@@ -107,6 +109,11 @@ final class LabStage: NSObject {
         loadWaiters = []
     }
 
+    /// Puts the tester in its own world, which the page can't see or change. Call once, after loading.
+    func prepare() async throws {
+        _ = try await webView.evaluateJavaScript(tester + "\n;0", in: nil, contentWorld: Self.world)
+    }
+
     /// Runs one phase in the tester's own world. The answer is untrusted text for the core to judge.
     func measure(_ options: [String: Any]) async throws -> String {
         let answer = try await webView.callAsyncJavaScript(
@@ -128,12 +135,20 @@ final class LabStage: NSObject {
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.configuration.userContentController.removeAllUserScripts()
         webView.removeFromSuperview()
+        // A page in an endless loop would otherwise keep its process busy until the app quits.
+        let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
+        if webView.responds(to: kill) { webView.perform(kill) }
     }
 
     func clearLogs() { logs = [] }
 
     fileprivate func receive(_ body: Any) {
-        // The page can post anything here. Take text, cap it, act on nothing.
+        // The page can post anything here. Take text, cap it, act on nothing, and hang up on a flood.
+        received += 1
+        if received > 5000 {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "lab", contentWorld: .page)
+            return
+        }
         guard logs.count < Self.maxLogs, let fields = body as? [String: Any], fields["t"] as? String == "log",
               let level = fields["level"] as? String, let text = fields["text"] as? String else { return }
         logs.append(LabLog(
@@ -191,9 +206,12 @@ extension LabStage: WKNavigationDelegate, WKUIDelegate {
 }
 
 /// Serves files of one session. A request for any other host gets nothing.
+@MainActor
 final class LabSchemeHandler: NSObject, WKURLSchemeHandler {
     private let bridge: CoreBridge
     private let session: String
+    /// Requests WebKit still waits for. Touching a stopped one throws.
+    private var live: Set<ObjectIdentifier> = []
 
     init(bridge: CoreBridge, session: String) {
         self.bridge = bridge
@@ -201,23 +219,28 @@ final class LabSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, url.host() == session,
-              let page = bridge.labFetch(session: session, path: url.path(percentEncoded: true)),
-              let response = HTTPURLResponse(url: url, statusCode: page.status, httpVersion: "HTTP/1.1", headerFields: [
-                  "Content-Type": page.mime.hasPrefix("text/") ? "\(page.mime); charset=utf-8" : page.mime,
-                  "Content-Length": String(page.body.count),
-                  "Content-Security-Policy": page.csp,
-                  "X-Content-Type-Options": "nosniff",
-                  "Referrer-Policy": "no-referrer",
-                  "Cache-Control": "no-store",
-              ])
-        else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
-        task.didReceive(response)
-        task.didReceive(page.body)
-        task.didFinish()
+        guard let url = task.request.url, url.host() == session else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
+        let id = ObjectIdentifier(task), bridge = bridge, session = session, path = url.path(percentEncoded: true)
+        live.insert(id)
+        Task { @MainActor in
+            // Off the main thread: the core may have to compile a component first.
+            let page = await Task.detached { bridge.labFetch(session: session, path: path) }.value
+            guard self.live.remove(id) != nil else { return }
+            guard let page, let response = HTTPURLResponse(url: url, statusCode: page.status, httpVersion: "HTTP/1.1", headerFields: [
+                "Content-Type": page.mime.hasPrefix("text/") ? "\(page.mime); charset=utf-8" : page.mime,
+                "Content-Length": String(page.body.count),
+                "Content-Security-Policy": page.csp,
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store",
+            ]) else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
+            task.didReceive(response)
+            task.didReceive(page.body)
+            task.didFinish()
+        }
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { live.remove(ObjectIdentifier(task)) }
 }
 
 /// Tests an artifact from a clean start, away from the preview the person is using.
@@ -250,6 +273,7 @@ enum LabTester {
         let work = Task { @MainActor () -> String? in
             stage.load()
             if let problem = await stage.loaded(within: 5) { return problem }
+            try await stage.prepare()
             for width in widths {
                 stage.webView.setFrameSize(NSSize(width: width, height: 800))
                 parts.append(try await stage.measure(["phase": "width"]))

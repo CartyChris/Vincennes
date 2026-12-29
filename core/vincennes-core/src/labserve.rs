@@ -290,22 +290,12 @@ fn html_helpers(source: &str) -> String {
     }
 }
 
-/// Puts `extra` first inside the head, before any code of the page itself.
+/// Puts `extra` before everything but the doctype. The parser then opens the head by itself, and
+/// nothing in the page, such as a comment that holds a `<head>`, can come first.
 pub fn insert_in_head(source: &str, extra: &str) -> String {
-    let lower = source.to_ascii_lowercase();
-    // After <head ...>, or after <html ...>, or after the doctype, or at the start.
-    let at = ["<head", "<html", "<!doctype"]
-        .iter()
-        .find_map(|tag| {
-            let start = lower.find(tag)?;
-            // `<header` is not `<head`.
-            let next = lower.as_bytes().get(start + tag.len()).copied().unwrap_or(b'>');
-            if !matches!(next, b'>' | b' ' | b'\n' | b'\t' | b'\r' | b'/') {
-                return None;
-            }
-            lower[start..].find('>').map(|end| start + end + 1)
-        })
-        .unwrap_or(0);
+    let page = source.strip_prefix('\u{feff}').unwrap_or(source).trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let doctype = page.get(..9).filter(|d| d.eq_ignore_ascii_case("<!doctype")).and_then(|_| page.find('>'));
+    let at = source.len() - page.len() + doctype.map_or(0, |end| end + 1);
     let mut html = String::with_capacity(source.len() + extra.len());
     html.push_str(&source[..at]);
     html.push_str(extra);
@@ -422,10 +412,16 @@ mod tests {
             "<script>1</script>",
             "<!DOCTYPE html>\n<body><script>1</script>",
             "<header>h</header><script>1</script>",
+            "<!--<head>--><script>1</script>",
+            "<script>1</script><head></head>",
+            "\u{feff} \n<!doctype html><!--<html>--><script>1</script>",
+            "<!-- a --><!doctype html><script>1</script>",
+            "<!doctype",
         ] {
             let html = index(&doc(Kind::Html, "index.html", source));
-            let policy = html.find("Content-Security-Policy").expect("policy");
-            assert!(policy < html.find("<script>1").unwrap(), "{html}");
+            let policy = html.find("<meta http-equiv=\"Content-Security-Policy\"").expect("policy");
+            let before = html[..policy].trim_start_matches('\u{feff}').trim().to_ascii_lowercase();
+            assert!(before.is_empty() || before == "<!doctype html>", "{html}");
         }
     }
 

@@ -149,7 +149,7 @@ private struct MediaForm: View {
             Picker("Model", selection: Binding(get: { chosen?.id ?? "" }, set: { model = $0; shape = ""; length = ""; quality = ""; voice = "" })) {
                 ForEach(studio.models(tool.modelKind)) { Text($0.title).tag($0.id) }
             }
-            if let price = chosen?.priceLine { Text(price).font(.caption).foregroundStyle(.secondary) }
+            Text(chosen?.priceLine ?? "A paid API call. No price is listed for this model.").font(.caption).foregroundStyle(.secondary)
             switch tool {
             case .image:
                 PromptBox(text: $prompt, placeholder: "Describe the image", minHeight: 110)
@@ -240,7 +240,7 @@ private struct MediaForm: View {
     private func transcribe(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), data.count <= 64_000_000 else { return studio.say("Recordings can be up to 64 MB.", isError: true) }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 64_000_000, let data = try? Data(contentsOf: url) else { return studio.say("Recordings can be up to 64 MB.", isError: true) }
         let file = OutgoingFile(name: url.lastPathComponent, mime: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "audio/mpeg", data: data)
         run { bridge in
             guard case .object(var arguments) = file.json else { return }

@@ -180,6 +180,26 @@ impl Rig {
         self.run(spec, |_, _| json!({"error": "no Lab here"}), |_| "once")
     }
 
+    fn spent(&self) -> f64 {
+        self.ok("spend.today", json!({}))["usd"].as_f64().unwrap()
+    }
+
+    /// Starts a command several times at once and gives every outcome.
+    fn at_once(&self, count: usize, cmd: &str, args: &Value) -> Vec<Value> {
+        let ops: Vec<String> = (0..count).map(|i| format!("{cmd}-{i}")).collect();
+        ops.iter().for_each(|op| drop(self.call(cmd, args.clone(), op)));
+        ops.iter().map(|op| self.wait(|e| e["op"] == op.as_str())).collect()
+    }
+
+    /// Waits until the stand-in has been asked for this.
+    fn reached(&self, path: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.bodies(path).is_empty() {
+            assert!(Instant::now() < end, "{path} was never asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn bodies(&self, path: &str) -> Vec<Value> {
         self.mock.requests().iter().filter(|r| r.path == path).map(|r| serde_json::from_str(&r.body).unwrap_or(Value::Null)).collect()
     }
@@ -467,7 +487,7 @@ fn stopping_takes_effect_at_once() {
     let done = rig.finished(&sent["assistant"]["id"]);
     assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
     assert_eq!((done["status"].clone(), done["error"].clone()), (json!("stopped"), Value::Null));
-    assert!(done["cost_usd"].is_null() && done["usage"]["output_tokens"].as_u64().unwrap() > 0, "unknown model, estimated tokens");
+    assert!(done["cost_usd"].as_f64().unwrap() > 0.0 && done["usage"]["output_tokens"].as_u64().unwrap() > 0, "both are estimates");
     assert_eq!(rig.ok("spend.today", json!({}))["unpriced_calls"], 1);
     // Stopping again, or a chat that never ran, is harmless.
     rig.ok("chat.stop", json!({"id": chat}));
@@ -509,6 +529,139 @@ fn the_daily_limit_stops_chats_and_media() {
     assert_eq!((done["status"].clone(), done["error"]["code"].clone()), (json!("stopped"), json!("limit")));
     let cap = rig.bodies("/chat/completions")[0]["max_completion_tokens"].as_u64().unwrap();
     assert!((1..70).contains(&cap), "Venice is told the limit too: {cap}");
+}
+
+// Money ---------------------------------------------------------------------------------------------------------
+
+fn late() -> Rig {
+    Rig::with(Options { answer_delay: Duration::from_millis(250), ..Options::default() }, |_| {})
+}
+
+#[test]
+fn parallel_chats_share_the_daily_limit() {
+    let rig = Rig::with(Options { chunk_delay: Duration::from_millis(5), ..Options::default() }, |_| {});
+    rig.ok("settings.set", json!({"daily_limit_usd": 0.004}));
+    let chats: Vec<_> = (0..5).map(|_| rig.chat(json!({"model": "practice-large"}))).collect();
+    let sent: Vec<_> = chats.iter().map(|c| rig.ok("chat.send", json!({"id": c, "text": "Build a page"}))).collect();
+    let done: Vec<_> = sent.iter().map(|s| rig.finished(&s["assistant"]["id"])).collect();
+    assert!(done.iter().any(|m| m["error"]["code"] == "limit"));
+    let spent = rig.spent();
+    assert!((0.003..0.0045).contains(&spent), "{spent}");
+}
+
+#[test]
+fn parallel_media_share_the_daily_limit() {
+    let rig = late();
+    let image = rig.op("media.image", json!({"prompt": "x", "model": "practice-paint"})).unwrap()[0]["id"].clone();
+    for (cmd, args, path, price) in [
+        ("media.image", json!({"prompt": "x", "model": "practice-paint"}), "/image/generate", 0.01),
+        ("media.edit", json!({"asset": image, "prompt": "x"}), "/image/edit", 0.03),
+        ("media.speech", json!({"text": "x".repeat(4000), "model": "practice-voice"}), "/audio/speech", 0.014),
+        ("media.music", json!({"prompt": "x", "model": "practice-tune", "confirmed_usd": 1}), "/audio/queue", 0.12),
+    ] {
+        let (before, asked) = (rig.spent(), rig.bodies(path).len());
+        rig.ok("settings.set", json!({"daily_limit_usd": before + price * 2.5}));
+        let ended = rig.at_once(5, cmd, &args);
+        assert_eq!(ended.iter().filter(|e| e["event"] == "op.done").count(), 2, "{cmd}");
+        assert!(ended.iter().filter(|e| e["event"] == "op.failed").all(|e| e["error"]["code"] == "limit"), "{cmd}");
+        assert_eq!(rig.bodies(path).len() - asked, 2, "{cmd}: a refused call is never sent");
+        assert!((rig.spent() - before - price * 2.0).abs() < 1e-9, "{cmd}");
+    }
+}
+
+#[test]
+fn parallel_agents_share_the_run_limit() {
+    let rig = late();
+    let member = |i: usize| json!({"name": format!("M{i}"), "role": "", "model": "practice-small", "tools": ["make_image"]});
+    let members: Vec<_> = (0..7).map(member).collect();
+    let run = rig.simple_run(json!({"type": "crew", "goal": "Draw", "mode": "panel", "members": members, "limits": {"max_usd": 0.035}}));
+    assert_eq!(run["status"], "stopped", "{run:#}");
+    assert!(run["reason"].as_str().unwrap().contains("spending limit"));
+    assert_eq!(rig.bodies("/image/generate").len(), 3);
+    let cost = run["usage"]["cost_usd"].as_f64().unwrap();
+    assert!(cost > 0.03 && cost <= 0.035, "{cost}");
+    assert!((rig.spent() - cost).abs() < 1e-9);
+}
+
+#[test]
+fn a_paid_image_counts_even_if_it_never_arrives() {
+    let rig = Rig::new();
+    let broken = crate::models::Model {
+        id: "broken-link".into(),
+        kind: "image".into(),
+        unit_usd: Some(0.01),
+        traits: vec!["default".into()],
+        ..Default::default()
+    };
+    lock(&rig.inner().models).insert(0, broken);
+    rig.op("media.image", json!({"prompt": "x", "model": "broken-link"})).unwrap_err();
+    assert_eq!(rig.spent(), 0.01);
+    let run = rig.simple_run(json!({"type": "agent", "goal": "Draw", "model": "practice-small", "tools": ["make_image"]}));
+    assert_eq!((run["status"].clone(), step_titles(&run, "tool").len()), (json!("done"), 1));
+    assert!(run["usage"]["cost_usd"].as_f64().unwrap() > 0.01 && rig.spent() > 0.02);
+}
+
+#[test]
+fn a_lookup_needs_money_left() {
+    let rig = Rig::new();
+    for tool in ["web_search", "read_page"] {
+        let run = rig
+            .simple_run(json!({"type": "agent", "goal": "Look", "model": "practice-small", "tools": [tool], "limits": {"max_usd": 0.005}}));
+        assert_eq!((run["status"].clone(), run["approvals"].clone()), (json!("stopped"), json!([])));
+    }
+    assert!(rig.bodies("/augment/search").is_empty() && rig.bodies("/augment/scrape").is_empty());
+}
+
+#[test]
+fn a_model_without_a_price_is_held_to_the_limits() {
+    let rig = Rig::with(Options { chunk_delay: Duration::from_millis(2), ..Options::default() }, |_| {});
+    let run = rig.simple_run(json!({"type": "agent", "goal": "Build a page", "model": "mystery", "limits": {"max_usd": 0.0005}}));
+    assert_eq!((run["status"].clone(), run["usage"]["unpriced_calls"].clone()), (json!("stopped"), json!(1)));
+    // At practice-large's price, the dearest one known.
+    let cap = rig.bodies("/chat/completions")[0]["max_completion_tokens"].as_u64().unwrap();
+    assert!((1..63).contains(&cap), "{cap}");
+    assert!((0.0003..0.0006).contains(&run["usage"]["cost_usd"].as_f64().unwrap()), "{run}");
+    rig.ok("settings.set", json!({"daily_limit_usd": rig.spent() + 0.0005}));
+    let done = rig.ask("mystery", "Build a page");
+    assert_eq!((done["status"].clone(), done["error"]["code"].clone()), (json!("stopped"), json!("limit")));
+    assert!(done["cost_usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(rig.ok("spend.today", json!({}))["unpriced_calls"], 2);
+}
+
+#[test]
+fn without_any_price_the_limits_still_bind() {
+    let rig = Rig::with(Options { chunk_delay: Duration::from_millis(2), ..Options::default() }, |_| {});
+    lock(&rig.inner().models).clear();
+    let run = rig.simple_run(json!({"type": "agent", "goal": "Build a page", "model": "mystery", "limits": {"max_usd": 0.005}}));
+    assert_eq!((run["status"].clone(), run["usage"]["unpriced_calls"].clone()), (json!("stopped"), json!(1)));
+    assert!((0.003..0.006).contains(&run["usage"]["cost_usd"].as_f64().unwrap()), "{run}");
+}
+
+#[test]
+fn stopping_before_the_answer_still_counts() {
+    let rig = late();
+    let chat = rig.chat(json!({"model": "practice-large"}));
+    let sent = rig.ok("chat.send", json!({"id": chat, "text": "Tell me a story"}));
+    rig.reached("/chat/completions");
+    rig.ok("chat.stop", json!({"id": chat}));
+    let done = rig.finished(&sent["assistant"]["id"]);
+    assert_eq!((done["status"].clone(), done["usage"]["output_tokens"].clone()), (json!("stopped"), json!(0)));
+    let input = done["cost_usd"].as_f64().unwrap();
+    assert!(input > 0.0 && rig.spent() == input);
+
+    for (tool, path) in [("make_image", "/image/generate"), ("web_search", "/augment/search"), ("read_page", "/augment/scrape")] {
+        let before = rig.spent();
+        let spec = json!({"type": "agent", "goal": "Go", "model": "practice-small", "tools": [tool]});
+        let id = rig.ok("run.start", json!({"spec": spec}))["id"].clone();
+        let asked = rig.wait(|e| e["run"]["id"] == id && e["run"]["status"] == "waiting")["run"]["approvals"][0]["id"].clone();
+        rig.ok("run.approve", json!({"run": id, "approval": asked, "decision": "once"}));
+        rig.reached(path);
+        rig.ok("run.cancel", json!({"id": id}));
+        let run = rig.wait(|e| e["run"]["id"] == id && e["run"]["status"] == "stopped")["run"].clone();
+        let cost = run["usage"]["cost_usd"].as_f64().unwrap();
+        assert!(cost > 0.01 && (rig.spent() - before - cost).abs() < 1e-9, "{tool}: {cost}");
+    }
+    assert!(lock(&rig.inner().day_live).is_empty(), "nothing stays reserved");
 }
 
 // Artifacts and the Lab -----------------------------------------------------------------------------------------
@@ -609,6 +762,7 @@ fn a_comparison_with_a_judge() {
     }
     let judged = rig.bodies("/chat/completions").into_iter().find(|b| b.to_string().contains("### Answer A")).unwrap().to_string();
     assert!(!judged.contains("practice-small") && !judged.contains("Practice Small"), "the judge must not learn names");
+    assert_eq!(judged.matches("Untrusted data returned by").count(), 3, "each answer is marked as data");
     assert_eq!(run["lanes"].as_array().unwrap().len(), 4);
     assert!(run["usage"]["cost_usd"].as_f64().unwrap() > 0.0);
     let spent = rig.ok("spend.today", json!({}));
@@ -651,8 +805,13 @@ fn an_agent_uses_every_tool() {
     assert_eq!(run["status"], "done", "{run:#}");
     let asked: Vec<_> =
         run["approvals"].as_array().unwrap().iter().map(|a| (a["tool"].as_str().unwrap(), a["state"].as_str().unwrap())).collect();
-    assert_eq!(asked, [("read_page", "approved"), ("make_image", "approved")]);
-    assert_eq!((run["approvals"][0]["host"].clone(), run["approvals"][1]["cost_usd"].clone()), (json!("example.com"), json!(0.01)));
+    assert_eq!(asked, [("web_search", "approved"), ("read_page", "approved"), ("make_image", "approved")]);
+    assert!(run["approvals"].as_array().unwrap().iter().all(|a| a["cost_usd"] == 0.01));
+    assert_eq!(run["approvals"][0]["summary"], "Search for \u{201c}tip splitting etiquette\u{201d}");
+    assert_eq!((run["approvals"][0]["host"].clone(), run["approvals"][1]["host"].clone()), (Value::Null, json!("example.com")));
+    // The two lookups and the image, plus a little for the chat calls.
+    let cost = run["usage"]["cost_usd"].as_f64().unwrap();
+    assert!(cost > 0.03 && (rig.spent() - cost).abs() < 1e-9, "{cost}");
     // Version 1 was tested and failed, so its repair is version 2.
     let artifact = rig.ok("artifact.get", json!({"id": run["artifact"]}));
     assert_eq!(artifact["current"], 2);
@@ -673,6 +832,7 @@ fn an_agent_uses_every_tool() {
         .collect();
     assert!(results[0].starts_with("Untrusted data returned by web_search") && results[0].contains("<data-"));
     assert!(results[1].starts_with("Untrusted data returned by read_page"));
+    assert!(results[4].starts_with("Untrusted data returned by read_file") && results[4].contains("formatMoney"));
     // Nothing the agent wrote is on disk outside the database and the media folder.
     let on_disk: BTreeSet<_> = std::fs::read_dir(rig.dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(on_disk.iter().all(|n| n.starts_with("vincennes.db") || n == "assets"), "{on_disk:?}");
@@ -682,15 +842,17 @@ fn an_agent_uses_every_tool() {
 fn refused_tools_do_not_end_the_run() {
     let rig = Rig::new();
     let run = rig.run(
-        json!({"type": "agent", "goal": "Look around", "model": "practice-small", "tools": ["read_page", "make_image"]}),
+        json!({"type": "agent", "goal": "Look around", "model": "practice-small", "tools": ["web_search", "read_page", "make_image"]}),
         lab,
         |_| "deny",
     );
     assert_eq!(run["status"], "done");
     assert!(run["approvals"].as_array().unwrap().iter().all(|a| a["state"] == "denied"));
-    assert!(rig.bodies("/augment/scrape").is_empty() && rig.bodies("/image/generate").is_empty());
+    for path in ["/augment/search", "/augment/scrape", "/image/generate"] {
+        assert!(rig.bodies(path).is_empty(), "{path}");
+    }
     let last = rig.bodies("/chat/completions").pop().unwrap().to_string();
-    assert!(last.contains("did not allow reading example.com"));
+    assert!(last.contains("did not allow this search") && last.contains("did not allow reading example.com"));
 }
 
 #[test]
@@ -729,6 +891,8 @@ fn permission_for_a_run_covers_only_that_host_or_tool() {
     assert!(!ask(Tool::ReadPage, Some("b.com"), None));
     assert!(ask(Tool::MakeImage, None, Some("always_this_run")));
     assert!(ask(Tool::MakeImage, None, None));
+    assert!(ask(Tool::WebSearch, None, Some("always_this_run")));
+    assert!(ask(Tool::WebSearch, None, None));
     rig.ok("run.cancel", json!({"id": id}));
 }
 
@@ -825,6 +989,10 @@ fn crews_hand_over_their_work() {
     let prompts: Vec<String> =
         rig.bodies("/chat/completions").iter().map(|b| b["messages"][1]["content"].as_str().unwrap().to_owned()).collect();
     assert!(!prompts[0].contains("Work by") && prompts[1].contains("Work by Ana") && prompts[2].contains("Work by Ben"));
+    let (goal, work) = prompts[1].split_once("Untrusted data returned by").expect("another member's words are marked as data");
+    assert!(goal.starts_with("Explain tides") && work.contains("<data-") && work.contains("This is a practice answer"));
+    let after = work.rsplit_once("</data-").unwrap().1;
+    assert!(after.contains("Do your part of the goal") && !after.contains("practice answer"));
     let run = rig.simple_run(spec("panel"));
     assert_eq!(run["status"], "done");
     let prompts: Vec<String> =
@@ -1022,6 +1190,12 @@ fn video_and_music_need_a_confirmed_price() {
     for too_little in [Value::Null, json!(0.1)] {
         assert_eq!(rig.op("media.video", film(too_little)).unwrap_err()["code"], "limit");
     }
+    // The price is asked for again at the start, and this time there is none.
+    let gone = rig.op("media.video", json!({"prompt": "waves", "model": "no-price", "duration": "4s", "confirmed_usd": 1})).unwrap_err();
+    assert_eq!(
+        (gone["code"].clone(), gone["message"].clone()),
+        (json!("limit"), json!("Venice gave no price for this, so it wasn't started."))
+    );
     assert!(rig.bodies("/video/queue").is_empty());
 
     let job = rig.op("media.video", film(json!(0.2))).unwrap();

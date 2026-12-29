@@ -708,7 +708,7 @@ fn dispatch(core: &Arc<Inner>, Request { cmd, args: a, op }: Request) -> Result<
         // Media
         "media.image" => {
             let a = args(a)?;
-            run_async(core, op, async move { value(later.make_images(a).await?) })
+            run_async(core, op, async move { value(later.make_images(a, None).await?) })
         }
         "media.edit" => {
             #[derive(Deserialize)]

@@ -472,7 +472,10 @@ impl Handle {
         match outcome {
             Ok(Ok(done)) => {
                 self.end(lane, &step, Status::Done, Some(done.shown), Some(cap(&done.content, 4000)));
-                Ok(if done.outside { tools::wrap(&call.name, &done.content)? } else { done.content })
+                match done.outside {
+                    Some(max) => tools::wrap(&call.name, &done.content, max),
+                    None => Ok(done.content),
+                }
             }
             Ok(Err(problem)) => {
                 self.end(lane, &step, Status::Failed, Some(problem.clone()), None);
@@ -572,7 +575,11 @@ impl Handle {
         }
         self.lane_status(&lane, Status::Running);
         let order = shuffled(answers.len())?;
-        let labelled: Vec<(char, &str)> = order.iter().zip('A'..).map(|(i, label)| (label, answers[*i].1.as_str())).collect();
+        let labelled = order
+            .iter()
+            .zip('A'..)
+            .map(|(i, label)| Ok((label, tools::wrap("an assistant", answers[*i].1, tools::MAX_WORK)?)))
+            .collect::<Result<Vec<(char, String)>>>()?;
         let call = Call {
             model: judge,
             messages: vec![json!({"role": "user", "content": prompts::judge(&prompt, &labelled)})],
@@ -605,12 +612,12 @@ impl Handle {
     }
 
     async fn crew(self: &Arc<Self>, goal: String, members: Vec<Member>, mode: Mode) -> Result<String> {
-        let share = |work: &[(String, String)]| {
+        let share = |work: &[(String, String)]| -> Result<String> {
             let mut out = goal.clone();
             for (name, text) in work {
-                out.push_str(&format!("\n\n--- Work by {name} ---\n{text}"));
+                out.push_str(&format!("\n\n--- Work by {name} ---\n{}", tools::wrap("another member", text, tools::MAX_WORK)?));
             }
-            out
+            Ok(out)
         };
         let mut done: Vec<(String, String)> = Vec::new();
         let last = members.len() - 1;
@@ -643,7 +650,7 @@ impl Handle {
             }
             let lane = format!("lane-{i}");
             self.lane_status(&lane, Status::Running);
-            let mut task = share(&done);
+            let mut task = share(&done)?;
             if i == last && !done.is_empty() {
                 task.push_str("\n\n---\nYou are the last one. Combine the work above into the final answer for the goal at the top.");
             } else if !done.is_empty() {

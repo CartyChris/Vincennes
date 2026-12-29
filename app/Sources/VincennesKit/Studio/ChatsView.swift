@@ -199,7 +199,8 @@ private struct MessageView: View {
         guard let id = studio.chat?.id else { return }
         studio.act { bridge in
             let _: SentPair = try await bridge.call("chat.retry", ["id": .string(id)])
-            studio.chat = try await bridge.call("chat.get", ["id": .string(id)])
+            let fresh: Chat = try await bridge.call("chat.get", ["id": .string(id)])
+            if studio.chat?.id == id { studio.chat = fresh }
         }
     }
 }
@@ -266,7 +267,7 @@ private struct ChatComposer: View {
     private func add(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), data.count <= 20_000_000 else { return studio.say("Files can be up to 20 MB.", isError: true) }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 20_000_000, let data = try? Data(contentsOf: url) else { return studio.say("Files can be up to 20 MB.", isError: true) }
         files.append(OutgoingFile(name: url.lastPathComponent, mime: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data))
     }
     private func send() {

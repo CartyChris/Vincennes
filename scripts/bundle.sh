@@ -16,7 +16,8 @@ cp app/Info.plist $app/Contents/Info.plist
 cp lab/vendor/LICENSES.md $app/Contents/Resources/Licences.md
 swift scripts/icon.swift dist/AppIcon.iconset
 iconutil -c icns dist/AppIcon.iconset -o $app/Contents/Resources/AppIcon.icns
-codesign --force --options runtime --timestamp=none --entitlements app/Vincennes.entitlements --sign "${SIGN_IDENTITY:--}" $app
+stamp=--timestamp=none; [ -n "${SIGN_IDENTITY:-}" ] && stamp=--timestamp
+codesign --force --options runtime "$stamp" --entitlements app/Vincennes.entitlements --sign "${SIGN_IDENTITY:--}" $app
 codesign --verify --strict --verbose=2 $app
 lipo -archs $app/Contents/MacOS/Vincennes
 (cd dist && ditto -c -k --sequesterRsrc --keepParent Vincennes.app Vincennes.zip && shasum -a 256 Vincennes.zip | tee Vincennes.zip.sha256)

@@ -151,7 +151,7 @@ struct ArtifactBench: View {
                 Spacer()
                 if files != saved {
                     Button("Undo changes") { files = saved }
-                    Button("Save and test") { studio.saveArtifact(files, note: "Edited by hand"); version = nil }.buttonStyle(.borderedProminent).keyboardShortcut("s")
+                    Button("Save and test") { studio.saveArtifact(files, note: "Edited by hand"); saved = files; version = nil }.buttonStyle(.borderedProminent).keyboardShortcut("s")
                 }
             }.padding(10)
             Divider()
@@ -182,10 +182,14 @@ struct ArtifactBench: View {
         guard let bridge = studio.bridge else { return }
         let id: JSONValue = .string(artifact.id)
         let fetched: [String: String] = (try? await bridge.call("artifact.files", ["id": id, "version": .number(Double(shown))])) ?? [:]
+        // An older request can finish late, and what is being typed isn't replaced.
+        guard !Task.isCancelled else { return }
+        if version == nil, files != saved, !saved.isEmpty { return }
         files = fetched
         saved = fetched
         if fetched[file] == nil { file = fetched[artifact.entry] == nil ? (fetched.keys.sorted().first ?? "") : artifact.entry }
-        diffs = shown > 1 ? ((try? await bridge.call("artifact.diff", ["id": id, "a": .number(Double(shown - 1)), "b": .number(Double(shown))])) ?? []) : []
+        let changed: [FileDiff] = shown > 1 ? ((try? await bridge.call("artifact.diff", ["id": id, "a": .number(Double(shown - 1)), "b": .number(Double(shown))])) ?? []) : []
+        if !Task.isCancelled { diffs = changed }
     }
     private func restore() {
         studio.act { bridge in

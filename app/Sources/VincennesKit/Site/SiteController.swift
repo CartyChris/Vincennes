@@ -19,6 +19,8 @@ public enum Site {
         configuration.applicationNameForUserAgent = "Vincennes/\(version)"
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.allowsAirPlayForMediaPlayback = true
+        // Windows only from a click, so a page can't flood the screen or the default browser.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         return configuration
     }
 
@@ -85,13 +87,15 @@ final class SiteController {
     }
 
     /// Edit > Paste, aimed at Venice's page. The text stays on the clipboard as a fallback.
-    func paste(_ text: String) {
+    /// False when the tab isn't on Venice, so a draft never lands on another site by mistake.
+    func paste(_ text: String) -> Bool {
+        guard let tab = current, tab.trust == "venice" || practicePage != nil, let window = tab.webView.window else { return false }
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(text, forType: .string)
-        guard let view = current?.webView, let window = view.window else { return }
-        window.makeFirstResponder(view)
-        NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: view, from: nil)
+        window.makeFirstResponder(tab.webView)
+        NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: tab.webView, from: nil)
+        return true
     }
 
     /// Signs out of Venice in this app by removing everything the site stored here.
@@ -323,7 +327,7 @@ final class SitePopup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDel
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 716), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init()
         panel.isReleasedWhenClosed = false
-        panel.title = "Venice sign-in"
+        panel.title = "Pop-up window"
         panel.delegate = self
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.lineBreakMode = .byTruncatingMiddle
@@ -343,10 +347,15 @@ final class SitePopup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDel
             panel.setFrameOrigin(NSPoint(x: parent.frame.midX - 260, y: parent.frame.midY - 358))
         } else { panel.center() }
         panel.makeKeyAndOrderFront(nil)
+        show(webView.url)
     }
 
     private func show(_ url: URL?) {
-        guard let url, let host = url.host(), !host.isEmpty else { return }
+        guard let url, let host = url.host(), !host.isEmpty else {
+            label.stringValue = "This window has no web address yet. Don't sign in until it shows one."
+            label.textColor = .systemOrange
+            return
+        }
         let trust = decide(url, "popup").trust
         label.stringValue = trust == "other" ? "You're on \(host), which isn't Venice" : "You're on \(host)"
         label.textColor = trust == "other" ? .systemOrange : .labelColor

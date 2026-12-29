@@ -258,11 +258,19 @@ private struct StepRow: View {
 private struct ApprovalCard: View {
     @Environment(Studio.self) private var studio
     var approval: Approval
+    private var question: String {
+        let price = approval.costUsd.map(Format.usd) ?? "an unknown price"
+        return switch approval.tool {
+        case "read_page": "Read a page on \(approval.host ?? "a website") for about \(price)?"
+        case "web_search": "Search the web for about \(price)?"
+        default: "Make an image for \(price)?"
+        }
+    }
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: "hand.raised.fill").font(.title2).foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 3) {
-                Text(approval.tool == "read_page" ? "Read a page on \(approval.host ?? "a website")?" : "Make an image for \(approval.costUsd.map(Format.usd) ?? "an unknown price")?").fontWeight(.semibold)
+                Text(question).fontWeight(.semibold)
                 Text(approval.summary).font(.callout).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer()

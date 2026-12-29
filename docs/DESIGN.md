@@ -13,18 +13,20 @@ Unofficial macOS studio around Venice AI. Three things in one window:
 | May an app automate the site? | Venice's terms (section 12(d), updated Nov 15, 2026) say the web interface is "for individual, interactive use only" and that "scripted, looped, or automated requests through the web interface are prohibited". Section 7.2 bars modifying the service. | **Vincennes injects no script into Venice's pages, reads no page structure and never presses Send.** Automation uses the official API. The site gets paste, copy, downloads and a guided relay in which the person sends every message. |
 | Is there an official API? | Yes, `https://api.venice.ai/api/v1`: OpenAI-shaped chat with tools and streaming, image, video, audio, search, scrape, characters, models, billing. | Orchestrator targets it. Shapes come from Venice's MIT-licensed `@veniceai/mcp-server` 0.3.0 and its docs index. |
 | Shell | The Venice site needs a real browser engine. WKWebView ships with macOS, so nothing is downloaded or bundled. Electron or CEF adds hundreds of MB. Tauri puts the studio itself in a web page, which is one more page to defend next to untrusted content. | **Swift, SwiftUI and AppKit shell with WKWebView.** |
-| Core | Orchestration, streaming, storage, policy and artifact analysis need tests that run anywhere. | **Rust core behind a five-function C interface**, tested on Linux and macOS. |
+| Core | Orchestration, streaming, storage, policy and artifact analysis need tests that run anywhere. | **Rust core behind a small C interface**, tested on Linux, and through the app on macOS. |
 | Blood | Real: Anomaly's systems language, announced December 2026. Its own material calls it early pre-alpha, says syntax will break regularly and that the ownership checker still accepts some unsafe programs. Its UI package has no web view. | Not used. Revisit after 1.0. The C interface leaves room to swap a module. |
-| Sign-in | Embedded web views cannot use passkeys for other sites without an Apple-granted entitlement. Google may refuse embedded views. | The app identifies itself honestly, never fakes a Safari user agent, and says so when a method is refused. Email or password sign-in happens on Venice's page. |
+| Sign-in | Embedded web views cannot use passkeys for other sites without an Apple-granted entitlement. Google may refuse embedded views. | The app identifies itself honestly and never fakes a Safari user agent. Email sign-in happens on Venice's page. INSTALL.md says what to do when Google refuses. |
 
 ## Safety properties, each with a test
+
+TESTING.md names the tests.
 
 | # | Property | Checked by |
 |---|---|---|
 | S1 | The Venice web view has no user scripts and no message handlers. | Swift test on the live configuration |
-| S2 | A page cannot reach native code. Artifacts can only post size-capped telemetry. | Swift test, Rust parser tests |
+| S2 | A page cannot reach native code. Artifacts can only post telemetry, and it is size-capped: that limits what is kept, not what a page may try to send. | Swift test, Rust parser tests |
 | S3 | An artifact runs in a separate, non-persistent web view with its own origin, and cannot reach the network unless the person allows listed code CDNs. | macOS test with a hostile artifact and a local listener that must see no request |
-| S4 | The API key lives in the Keychain. It never reaches a log, event, error, export or database. | Rust test with a sentinel key across every output |
+| S4 | The API key lives in the Keychain. It never reaches a log, event, error, export or database. | Rust test with a sentinel key across every output, Swift test on the real Keychain |
 | S5 | Model output and web results are data. An agent's tools cannot touch the disk or run programs, and a step that spends money or visits a new site asks first. | Rust engine tests |
 | S6 | Every run has a step limit, an output limit and a spending limit, and stops when one is hit. | Rust engine tests |
 | S7 | If the studio fails, the site still works: the site view does not depend on the core. | Swift test with the core missing |
@@ -36,8 +38,8 @@ core/                 Rust workspace
   vincennes-core/     client, engine, store, policy, artifacts
   vincennes-ffi/      C interface (static library)
   vincennes-mock/     local stand-in for the Venice API (tests and Practice mode)
-lab/                  in-page collector and checks for the Artifact Lab, vendored React
-app/                  Swift package: VincennesKit (logic + views), Vincennes (executable)
-scripts/              build, bundle, icon, checks
+lab/                  in-page collector and checks for the Artifact Lab, their tests, vendored React
+app/                  Swift package: VincennesKit (logic and views), Vincennes (executable), CVincennes (C header)
+scripts/              core.sh (static library), bundle.sh (app and zip), icon.swift, tour.sh (screenshots)
 docs/                 this file, PROTOCOL.md, TESTING.md, INSTALL.md
 ```

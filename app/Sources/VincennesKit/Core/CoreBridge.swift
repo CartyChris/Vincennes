@@ -51,7 +51,11 @@ public final class CoreBridge: @unchecked Sendable {
         var error: CoreFailure?
     }
 
+    /// Lets a late event find out that its bridge is gone instead of keeping it alive.
+    private final class Hook: @unchecked Sendable { weak var bridge: CoreBridge? }
+
     private var core: OpaquePointer?
+    private let hook = Hook()
     private let lock = NSLock()
     private var waiting: [String: CheckedContinuation<Data, Error>] = [:]
     private let queue = DispatchQueue(label: "vincennes.core.calls", attributes: .concurrent)
@@ -72,20 +76,39 @@ public final class CoreBridge: @unchecked Sendable {
             "memory_secrets": .bool(options.memorySecrets),
         ]
         let text = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let context = Unmanaged.passRetained(hook).toOpaque()
         core = text.withCString { pointer in
             vc_new(pointer, { context, bytes, length in
                 guard let context, let bytes else { return }
                 let data = Data(bytes: bytes, count: length)
-                Unmanaged<CoreBridge>.fromOpaque(context).takeUnretainedValue().received(data)
+                Unmanaged<Hook>.fromOpaque(context).takeUnretainedValue().bridge?.received(data)
             }, context)
         }
-        guard core != nil else { throw CoreFailure.unavailable }
+        hook.bridge = self
+        guard core != nil else {
+            Unmanaged.passUnretained(hook).release()
+            throw CoreFailure.unavailable
+        }
     }
 
     deinit {
-        // Returns only when no callback can still be using `self`.
-        if let core { vc_free(core) }
+        guard let core else { return }
+        // Elsewhere, because the last reference can go away inside a callback, which vc_free waits for.
+        let hook = hook
+        DispatchQueue.global().async {
+            vc_free(core)
+            Unmanaged.passUnretained(hook).release()
+        }
+    }
+
+    /// Saves what is in flight. Call when the app quits; every later call fails cleanly.
+    public func shutDown() {
+        queue.sync(flags: .barrier) {
+            guard let core else { return }
+            self.core = nil
+            vc_free(core)
+            Unmanaged.passUnretained(hook).release()
+        }
     }
 
     private func received(_ data: Data) {

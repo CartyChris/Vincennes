@@ -13,6 +13,7 @@ public struct VincennesApp: App {
         let folder = support.appendingPathComponent(practice ? "Vincennes Practice" : "Vincennes", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let bridge = try? CoreBridge(.init(dataDirectory: folder, practice: practice))
+        AppDelegate.bridge = bridge
         let studio = Studio(bridge: bridge, practice: practice)
         if practice, CommandLine.arguments.contains("--tour") { Task { await Tour.run(studio) } }
         return studio
@@ -27,7 +28,10 @@ public struct VincennesApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var bridge: CoreBridge?
+    func applicationWillTerminate(_ notification: Notification) { Self.bridge?.shutDown() }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when run straight from the build folder; harmless in the app bundle.
         NSApp.setActivationPolicy(.regular)

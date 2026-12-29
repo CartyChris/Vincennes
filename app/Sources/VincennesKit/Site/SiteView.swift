@@ -137,11 +137,14 @@ struct AddressPill: View {
     @Environment(Studio.self) private var studio
     var tab: SiteTab
     var body: some View {
-        let host = tab.url?.host() ?? (studio.isPractice ? "Practice page" : "venice.ai")
+        let named = tab.url?.host().flatMap { $0.isEmpty ? nil : $0 }
+        // A page without an address could be written by anyone, so it never gets Venice's name or a lock.
+        let host = named ?? (studio.isPractice ? "Practice page" : tab.url == nil ? "Opening" : "No web address")
+        let known = tab.trust == "venice" || tab.trust == "signin" || studio.isPractice
         HStack(spacing: 7) {
-            Image(systemName: tab.trust == "other" ? "exclamationmark.triangle.fill" : "lock.fill").imageScale(.small)
-                .foregroundStyle(tab.trust == "other" ? Theme.warn : .secondary)
-            Text(tab.trust == "other" ? "\(host) (not Venice)" : host).lineLimit(1).font(.callout)
+            Image(systemName: known ? "lock.fill" : "exclamationmark.triangle.fill").imageScale(.small)
+                .foregroundStyle(known ? Color.secondary : Theme.warn)
+            Text(known || tab.url == nil ? host : "\(host) (not Venice)").lineLimit(1).font(.callout)
         }
         .padding(.horizontal, 12).frame(height: 26)
         .background(alignment: .leading) {

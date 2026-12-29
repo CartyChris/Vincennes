@@ -13,7 +13,7 @@ struct SettingsView: View {
             Form {
                 Section("Venice API") {
                     if studio.hasKey {
-                        LabeledContent("Key") { HStack { Label("Saved in your Keychain", systemImage: "key.fill"); Button("Remove") { studio.removeKey() } } }
+                        LabeledContent("Key") { HStack { Label(studio.isPractice ? "Made up for practice" : "Saved in your Keychain", systemImage: "key.fill"); Button("Remove") { studio.removeKey() } } }
                     } else {
                         SecureField("Key", text: $key, prompt: Text("Paste your key"))
                         HStack {

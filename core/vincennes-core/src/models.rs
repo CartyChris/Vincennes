@@ -32,11 +32,37 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn cost(&self, input_tokens: u64, output_tokens: u64) -> Option<f64> {
-        Some((input_tokens as f64 * self.input_usd_per_m? + output_tokens as f64 * self.output_usd_per_m?) / 1e6)
-    }
     pub fn has_trait(&self, name: &str) -> bool {
         self.traits.iter().any(|t| t == name)
+    }
+}
+
+/// What a text model costs, in dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub input: f64,
+    pub output: f64,
+    /// False when Venice lists no price. The dearest text price it does list is used instead, or `CAUTIOUS` if it lists none.
+    pub known: bool,
+}
+
+impl Rate {
+    pub fn cost(&self, input_tokens: u64, output_tokens: u64) -> f64 {
+        (input_tokens as f64 * self.input + output_tokens as f64 * self.output) / 1e6
+    }
+}
+
+/// Input and output price when no text price is known at all, so that dollar limits still bind.
+const CAUTIOUS: (f64, f64) = (15.0, 75.0);
+
+pub fn rate(models: &[Model], id: &str) -> Rate {
+    let model = models.iter().find(|m| m.id == id);
+    let (input, output) = (model.and_then(|m| m.input_usd_per_m), model.and_then(|m| m.output_usd_per_m));
+    let most = |price: fn(&Model) -> Option<f64>| models.iter().filter(|m| m.kind == "text").filter_map(price).reduce(f64::max);
+    Rate {
+        input: input.unwrap_or_else(|| most(|m| m.input_usd_per_m).unwrap_or(CAUTIOUS.0)),
+        output: output.unwrap_or_else(|| most(|m| m.output_usd_per_m).unwrap_or(CAUTIOUS.1)),
+        known: input.is_some() && output.is_some(),
     }
 }
 
@@ -134,8 +160,21 @@ mod tests {
         assert_eq!(get("practice-voice").voices, ["reed", "willow", "ember"]);
         assert_eq!(get("practice-film").durations, ["4s", "8s"]);
         assert!(get("practice-film-link").beta);
-        let cost = small.cost(1_000_000, 500_000).unwrap();
-        assert!((cost - 0.6).abs() < 1e-9);
+        assert_eq!(rate(&list, "practice-small"), Rate { input: 0.2, output: 0.8, known: true });
+        assert!((rate(&list, "practice-small").cost(1_000_000, 500_000) - 0.6).abs() < 1e-9);
+        assert_eq!(rate(&list, "mystery"), Rate { input: 2.0, output: 8.0, known: false });
+    }
+
+    #[test]
+    fn with_no_price_at_all_the_limits_still_bind() {
+        let cautious = Rate { input: 15.0, output: 75.0, known: false };
+        assert_eq!(rate(&[], "mystery"), cautious);
+        let list = parse_list(
+            &json!([{"id": "a", "type": "text"}, {"id": "b", "type": "image", "model_spec": {"pricing": {"input": 1, "output": 1}}}]),
+        );
+        assert_eq!(rate(&list, "a"), cautious);
+        let free = parse_list(&json!([{"id": "a", "type": "text", "model_spec": {"pricing": {"input": 0, "output": 0}}}]));
+        assert_eq!(rate(&free, "a"), Rate { input: 0.0, output: 0.0, known: true });
     }
 
     #[test]
@@ -148,7 +187,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!((list[0].kind.as_str(), list[0].name.as_str()), ("other", "a"));
         assert_eq!((list[1].input_usd_per_m, list[1].output_usd_per_m), (Some(0.5), None));
-        assert_eq!(list[1].cost(1, 1), None);
+        assert!(!rate(&list, "b").known);
         assert!(parse_list(&json!("x")).is_empty());
     }
 

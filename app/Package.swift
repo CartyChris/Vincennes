@@ -2,7 +2,7 @@
 import PackageDescription
 import Foundation
 
-// scripts/build.sh builds the core first and passes its folder here.
+// scripts/core.sh builds the core first into this folder.
 let coreLibraries = ProcessInfo.processInfo.environment["VINCENNES_CORE_LIB"]
     ?? "\(Context.packageDirectory)/../core/target/universal"
 

@@ -183,11 +183,12 @@ impl Store {
 
     // Spending ------------------------------------------------------------------------------------
 
-    pub fn add_spend(&self, usd: Option<f64>) -> Result<()> {
+    /// Counts a call. Without a listed price, `usd` is an estimate and the call is counted as such too.
+    pub fn add_spend(&self, usd: f64, priced: bool) -> Result<()> {
         self.db().execute(
             "INSERT INTO spend VALUES (?1, ?2, 1, ?3) ON CONFLICT (day) DO UPDATE SET
              usd = usd + excluded.usd, calls = calls + 1, unpriced = unpriced + excluded.unpriced",
-            params![today(), usd.unwrap_or(0.0), usd.is_none()],
+            params![today(), usd, !priced],
         )?;
         Ok(())
     }
@@ -530,9 +531,9 @@ mod tests {
     #[test]
     fn spending_adds_up() {
         let (store, _dir) = open();
-        store.add_spend(Some(0.5)).unwrap();
-        store.add_spend(None).unwrap();
+        store.add_spend(0.5, true).unwrap();
+        store.add_spend(0.25, false).unwrap();
         let s = store.spent_today().unwrap();
-        assert_eq!((s.usd, s.calls, s.unpriced), (0.5, 2, 1));
+        assert_eq!((s.usd, s.calls, s.unpriced), (0.75, 2, 1));
     }
 }

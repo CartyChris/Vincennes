@@ -47,7 +47,7 @@ final class SiteTests: XCTestCase {
         window.makeFirstResponder(tab.webView)
         _ = await value("document.getElementById('box').focus()", tab.webView)
         let text = "Line one\nLine two <b>not bold</b>"
-        site.paste(text)
+        XCTAssertTrue(site.paste(text))
         await eventually(10, "text arrives") { await self.value("document.getElementById('box').value", tab.webView) == text }
         let sent = await value("document.querySelectorAll('.me').length", tab.webView)
         XCTAssertEqual(sent, "0")

@@ -199,7 +199,7 @@ pub fn judge(raw: &Value) -> Verdict {
             "fits" => {
                 let widths: Vec<_> =
                     list(&raw["widths"]).map(|w| (number(&w["width"]), number(&w["scroll_width"]), w)).filter(|w| w.0 > 0).collect();
-                let wide: Vec<_> = widths.iter().filter(|(w, s, _)| *s > w + 1).collect();
+                let wide: Vec<_> = widths.iter().filter(|(w, s, _)| *s > w.saturating_add(1)).collect();
                 if widths.is_empty() {
                     b.add(id, title, 10, Status::Skip, "No widths were measured.".into(), vec![]);
                 } else if wide.is_empty() {
@@ -409,6 +409,12 @@ mod tests {
                 proptest::collection::btree_map(keys, inner, 0..5).prop_map(|m| json!(m))
             ]
         })
+    }
+
+    #[test]
+    fn a_huge_width_is_no_trouble() {
+        let v = with("widths", json!([{"width": u64::MAX, "scroll_width": 5}]));
+        assert!(v.checks.iter().any(|c| c.id == "fits" && c.status == Status::Pass));
     }
 
     proptest! {
