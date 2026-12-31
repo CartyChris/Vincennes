@@ -16,6 +16,7 @@ public struct VincennesApp: App {
         let bridge = try? CoreBridge(.init(dataDirectory: folder, practice: practice))
         AppDelegate.bridge = bridge
         let studio = Studio(bridge: bridge, practice: practice)
+        AppDelegate.studio = studio
         if practice, CommandLine.arguments.contains("--tour") { Task { await Tour.run(studio) } }
         return studio
     }
@@ -32,13 +33,30 @@ public struct VincennesApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var bridge: CoreBridge?
+    static weak var studio: Studio?
+    private let services = TextServices()
     func applicationWillTerminate(_ notification: Notification) { Self.bridge?.shutDown() }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when run straight from the build folder; harmless in the app bundle.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        NSApp.servicesProvider = services
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+/// "Ask in Vincennes" and "Check Answer in Vincennes", in the Services menu of any app with text selected.
+@MainActor
+final class TextServices: NSObject {
+    @objc func ask(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) { take(pasteboard, .ask) }
+    @objc func check(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) { take(pasteboard, .check) }
+
+    private func take(_ pasteboard: NSPasteboard, _ use: HandedText.Use) {
+        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+        // Only shown. The person decides whether it is sent, and where.
+        AppDelegate.studio?.handed = HandedText(use: use, text: text)
+        NSApp.activate()
+    }
 }
 
 struct StudioCommands: Commands {

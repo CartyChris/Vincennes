@@ -39,6 +39,8 @@ git diff | /Applications/Vincennes.app/Contents/Helpers/vincennes ask "Review th
 /Applications/Vincennes.app/Contents/Helpers/vincennes help
 ```
 
+In any Mac app, select text and choose Services, then "Ask in Vincennes" or "Check Answer in Vincennes". The text waits in the app until you send it.
+
 To let other programs in, turn on "Let other programs use Vincennes" on the Engines page. It shows the line for each program.
 
 ## What uses your account and what costs money

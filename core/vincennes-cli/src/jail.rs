@@ -22,7 +22,9 @@ pub enum Jail {
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-/// Later rules win over earlier ones. Paths come in as parameters, so a name can't break the rules.
+/// Later rules win over earlier ones, but only within one operation: a rule for `file-read-data` beats any
+/// rule for `file-read*`. So what opens a folder again names the same operation as what closed it.
+/// Paths come in as parameters, so a name can't break the rules.
 const RULES: &str = r#"(version 1)
 (deny default)
 (allow process-exec*)
@@ -53,8 +55,8 @@ const RULES: &str = r#"(version 1)
 (deny file-read-data (subpath "/private/var/folders"))
 TOOLS
 (deny file-read-data (regex #"/\.cargo/credentials"))
-(allow file-read* (subpath (param "TEMP")))
-(allow file-read* (subpath (param "FOLDER")))
+(allow file-read-data (subpath (param "TEMP")))
+(allow file-read-data (subpath (param "FOLDER")))
 (allow file-write* (subpath (param "TEMP")))
 (allow file-write* (subpath (param "FOLDER")))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))
@@ -119,7 +121,7 @@ impl Jail {
                 let mut c = Command::new(SANDBOX_EXEC);
                 for (i, dir) in TOOLS.iter().enumerate() {
                     c.arg("-D").arg(define(&format!("TOOL{i}"), &home.join(dir)));
-                    rules.push_str(&format!("(allow file-read* (subpath (param \"TOOL{i}\")))\n"));
+                    rules.push_str(&format!("(allow file-read-data (subpath (param \"TOOL{i}\")))\n"));
                 }
                 let git = folder.join(".git");
                 for (name, path) in [

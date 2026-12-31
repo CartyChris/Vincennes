@@ -30,6 +30,13 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
 }
 
+/// Text that another app handed over through the Services menu.
+struct HandedText: Equatable {
+    enum Use { case ask, check }
+    var use: Use
+    var text: String
+}
+
 /// What a relay on the site is for.
 enum RelayJob: String { case answer, build, steps }
 
@@ -109,6 +116,7 @@ public final class Studio {
     /// Runs that belong to a chat or a relay, by id. They are shown where they were started.
     var sideRuns: [String: Run] = [:]
     var relayJob = RelayJob.answer
+    var handed: HandedText?
     /// `prompts`, `skills`, `memory`, `documents` or `characters`.
     var librarySection = "prompts"
     /// Settings for a chat that doesn't exist yet.

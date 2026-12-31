@@ -50,6 +50,22 @@ public struct RootView: View {
         .sheet(isPresented: $studio.settingsOpen) { SettingsView().environment(studio).tint(Theme.accent) }
         .task { await studio.start() }
         .onAppear(perform: watchClipboard)
+        .onChange(of: studio.handed, initial: true) {
+            guard let handed = studio.handed else { return }
+            studio.handed = nil
+            studio.settingsOpen = false
+            switch handed.use {
+            case .ask:
+                studio.chat = nil
+                drafts.message = handed.text
+                studio.section = .chats
+            case .check:
+                drafts.answer = handed.text
+                studio.section = .site
+                studio.panelTab = .check
+                studio.panelOpen = true
+            }
+        }
         // The palette would stay open behind the sheet.
         .onChange(of: studio.settingsOpen) { if studio.settingsOpen { studio.paletteOpen = false } }
         .onChange(of: studio.notice) {
