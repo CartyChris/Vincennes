@@ -13,6 +13,20 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const MAX_RESULT: usize = 24_000;
+/// Longer than anyone reads before saying yes.
+const MAX_COMMAND: usize = 8000;
+const MAX_SHOWN: usize = 200_000;
+
+/// Characters that make text look different from what it is: controls, and those that turn or hide text.
+fn misleads(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// The same text with hidden characters written out.
+fn visible(text: &str) -> String {
+    text.chars().map(|c| if misleads(c) { c.escape_unicode().to_string() } else { c.to_string() }).collect()
+}
 
 /// A command as a person would type it.
 pub fn command_line(parts: &[String]) -> String {
@@ -180,7 +194,7 @@ impl Handle {
                 let what = if change["exists"] == true { "Change" } else { "Create" };
                 let ask = Ask {
                     summary: format!("{what} {} in {folder}", clean(path, 300)),
-                    detail: change["diff"].as_str().map(|d| cap(d, 20_000)),
+                    detail: change["diff"].as_str().map(|d| visible(&cap(d, MAX_SHOWN))),
                     key: Some(format!("write in {folder}")),
                     ..Ask::new(tool)
                 };
@@ -210,10 +224,13 @@ impl Handle {
                     _ => return Ok(Err("The argument \"command\" must be a list of strings, the program first.".into())),
                 };
                 let line = command_line(&command);
+                if line.len() > MAX_COMMAND || line.chars().any(misleads) {
+                    return Ok(Err("That command is too long or holds hidden characters, so the person couldn't judge it. Put it in a script file and run that.".into()));
+                }
                 let seconds = args["seconds"].as_u64().unwrap_or(120).clamp(1, 900);
                 let ask = Ask {
                     summary: format!("Run this in {folder}"),
-                    detail: Some(cap(&line, 8000)),
+                    detail: Some(line.clone()),
                     key: Some(format!("run {line}")),
                     ..Ask::new(tool)
                 };
@@ -248,9 +265,13 @@ impl Handle {
         let Some(args) = serde_json::from_str::<Value>(arguments).ok().filter(Value::is_object) else {
             return Ok(Err("The arguments were not a valid JSON object. Call the tool again.".into()));
         };
+        let shown = serde_json::to_string_pretty(&args).unwrap_or_default();
+        if shown.len() > MAX_SHOWN {
+            return Ok(Err("The arguments are too long for the person to look at. Send less at a time.".into()));
+        }
         let ask = Ask {
             summary: format!("Use {} from {}", clean(tool, 100), clean(server, 60)),
-            detail: Some(cap(&serde_json::to_string_pretty(&args).unwrap_or_default(), 8000)),
+            detail: Some(visible(&shown)),
             key: Some(name.to_owned()),
             ..Ask::new(Tool::McpTools)
         };
@@ -325,6 +346,13 @@ mod tests {
                 && text.len() < 22_000
         );
         assert!(output(&json!({"timed_out": true})).contains("too long"));
+    }
+
+    #[test]
+    fn a_command_can_not_hide_what_it_is() {
+        assert!("echo \u{202e}hi".chars().any(misleads) && "a\u{200b}b".chars().any(misleads) && "a\u{1b}[8m".chars().any(misleads));
+        assert_eq!(visible("a\u{202e}b\n"), "a\\u{202e}b\n");
+        assert!(!"grep -n 'é日本 🙂'\n\tx".chars().any(misleads));
     }
 
     proptest! {

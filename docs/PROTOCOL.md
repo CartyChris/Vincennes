@@ -42,7 +42,7 @@ All times are RFC 3339 UTC strings. Ids are opaque strings. Absent optional fiel
 | `spend.today` | | `{usd, calls, unpriced_calls, limit_usd}` |
 | `account.check` **async** | | `{ok, detail}` (raw balances if the key may read them) |
 
-`Settings`: `{default_model, build_model, daily_limit_usd: 5.0, run_limit_usd: 1.0, lab_network: "none"|"cdn", clipboard_watch: true, web_search_default: "off"|"auto"|"on", include_venice_system_prompt: false, home_url: "https://venice.ai/", boost: Boost, critic_model, local_servers: [{id, name, url}], gateway: false}`. In settings, `boost.on` is true to begin with: it is what new chats and prompts for the site are given.
+`Settings`: `{default_model, build_model, daily_limit_usd: 5.0, run_limit_usd: 1.0, lab_network: "none"|"cdn", clipboard_watch: true, web_search_default: "off"|"auto"|"on", include_venice_system_prompt: false, home_url: "https://venice.ai/", boost: Boost, critic_model, local_servers: [{id, name, url}], gateway: false}`. In settings, a boost is on to begin with: it is what new chats and prompts for the site are given.
 
 Every command except those of the key, the account, media and characters works without a key when the models it asks aren't Venice's.
 
