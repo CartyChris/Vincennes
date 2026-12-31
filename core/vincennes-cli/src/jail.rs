@@ -24,6 +24,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Later rules win over earlier ones, but only within one operation: a rule for `file-read-data` beats any
 /// rule for `file-read*`. So what opens a folder again names the same operation as what closed it.
+/// Going out is judged by where it goes: the near end of a new connection has no address yet, and matches anything.
 /// Paths come in as parameters, so a name can't break the rules.
 const RULES: &str = r#"(version 1)
 (deny default)
@@ -43,9 +44,9 @@ const RULES: &str = r#"(version 1)
   (global-name "com.apple.logd")
   (global-name "com.apple.diagnosticd")
   (global-name "com.apple.PowerManagement.control"))
-(allow network* (local ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
 (allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
 (allow network* (local unix-socket (subpath (param "TEMP"))))
 (allow network* (remote unix-socket (subpath (param "TEMP"))))
 (allow file-read*)
@@ -249,6 +250,9 @@ mod tests {
         let near = run(format!("/usr/bin/nc -z -w 3 127.0.0.1 {port}")).await.unwrap();
         assert_eq!(near.code, Some(0), "this Mac itself can be reached: {near:?}");
 
+        let serves = run("/usr/bin/nc -l 127.0.0.1 47999 > /dev/null & sleep 1; /usr/bin/nc -z -w 3 127.0.0.1 47999".into()).await.unwrap();
+        assert_eq!(serves.code, Some(0), "a test can start a server and talk to it: {serves:?}");
+
         for (what, script) in [
             ("reads outside the folder", format!("cat {}/secret.txt", outer.display())),
             ("follows a link outside", format!("ln -s {}/secret.txt link.txt; cat link.txt", outer.display())),
@@ -257,6 +261,8 @@ mod tests {
             ("plants a git hook", "echo x > .git/hooks/pre-commit".into()),
             ("changes git's settings", "echo x > .git/config".into()),
             ("reaches the internet", "/usr/bin/nc -z -w 3 1.1.1.1 443".into()),
+            ("asks a name server", "/usr/bin/dig +time=2 +tries=1 @1.1.1.1 example.com".into()),
+            ("looks up a name", "/usr/bin/curl -sS -m 5 https://example.com".into()),
             ("opens an app", "/usr/bin/open -a Calculator".into()),
             ("asks another app to act", "/usr/bin/osascript -e 'tell application \"Finder\" to get name of startup disk'".into()),
             ("starts something outside", "/bin/launchctl submit -l vincennes.escape -- /usr/bin/touch /tmp/vincennes-escape.txt && test -e /tmp/vincennes-escape.txt".into()),
