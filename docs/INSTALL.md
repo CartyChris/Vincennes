@@ -55,7 +55,7 @@ Sign in on Venice's own page in the Venice tab. Vincennes doesn't see your passw
 
 ## Add an API key
 
-Chats, Orchestrate, Media and characters need a key. The Venice tab, the relay and the Lab don't.
+Venice's models, Media and characters need a key. The Venice tab, the relay, the Lab and models on your own Mac don't.
 
 1. Open Settings (⌘,) and choose "Get a key on Venice".
 2. Create a key on Venice's page and copy it.
@@ -63,11 +63,38 @@ Chats, Orchestrate, Media and characters need a key. The Venice tab, the relay a
 
 Venice bills these calls to your API balance. Settings also has the daily limit and the limit for one run.
 
+## Use local models
+
+Start Ollama, LM Studio or another local server, then open Engines (⌘7) and press "Look again". Its models are then in every model menu. macOS may ask whether Vincennes may use your local network: that is for servers on other computers, and you can refuse it if you have none.
+
+## Connect your command-line tools
+
+Claude Code, Codex and the others, folders, commands and MCP servers need the helper. It is a small program inside the app.
+
+1. Move Vincennes to Applications and open it once from there.
+2. Open Engines (⌘7), copy the line it shows, and run it in Terminal:
+
+   ```
+   /Applications/Vincennes.app/Contents/Helpers/vincennes helper install
+   ```
+
+3. Copy the code it prints, paste it in Engines and press Connect. The code works like a password, so keep it to yourself.
+
+The helper then starts when you log in, and macOS may tell you so. To try it without that, run `vincennes helper` instead and leave the Terminal window open.
+
+If macOS says that it can't check `vincennes`, choose Open Anyway in System Settings under Privacy & Security, as for the app. This hasn't been tried with a downloaded copy yet. A copy you build yourself doesn't have this problem.
+
+`vincennes connect` shows the code again, `vincennes doctor` shows what was found, and `vincennes helper uninstall` stops the helper and takes away its login item.
+
+Your own MCP servers: `vincennes tool import` lists those set up in Claude, and `vincennes tool import NAME` takes one over. `vincennes tool add NAME -- COMMAND` adds another.
+
 ## Where your data is
 
 | What | Where |
 |---|---|
 | Chats, runs, artifacts, media and Venice's site data | `~/Library/Containers/io.github.cartychris.vincennes` |
+| The helper's codes, and the tools and servers you added | `~/.vincennes`, readable only by you |
+| The helper's login item, if you installed it | `~/Library/LaunchAgents` |
 | Your API key | Your login Keychain, under `app.vincennes.venice-api` |
 | Files you download from Venice | Your Downloads folder |
 
@@ -75,13 +102,14 @@ Venice keeps some chats only in the browser. The ones you make in Vincennes may 
 
 ## Update
 
-Quit Vincennes and replace the app in Applications. Your data stays. You may have to choose Open Anyway again.
+Quit Vincennes and replace the app in Applications. Your data stays. If you use the helper, run `vincennes helper install` again so that the new one starts. You may have to choose Open Anyway again.
 
 After an update, macOS may ask again whether Vincennes may use the key in your Keychain. That is because each build without a paid certificate looks like a new app. Enter your Mac password and choose Always Allow.
 
 ## Remove
 
-1. In Vincennes, open Settings and choose Remove next to your API key.
-2. Quit Vincennes and move it to the Trash.
-3. To delete your data as well, move `~/Library/Containers/io.github.cartychris.vincennes` to the Trash. This also deletes any Venice chats that exist only in the app.
-4. If you no longer need the API key, delete it on Venice's site.
+1. If you installed the helper, run `/Applications/Vincennes.app/Contents/Helpers/vincennes helper uninstall`, then move the hidden folder `~/.vincennes` to the Trash.
+2. In Vincennes, open Settings and choose Remove next to your API key.
+3. Quit Vincennes and move it to the Trash.
+4. To delete your data as well, move `~/Library/Containers/io.github.cartychris.vincennes` to the Trash. This also deletes any Venice chats that exist only in the app.
+5. If you no longer need the API key, delete it on Venice's site.

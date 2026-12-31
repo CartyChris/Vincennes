@@ -23,6 +23,9 @@ codesign --force --options runtime "$stamp" --identifier io.github.cartychris.vi
 codesign --force --options runtime "$stamp" --entitlements app/Vincennes.entitlements --sign "${SIGN_IDENTITY:--}" $app
 codesign --verify --strict --verbose=2 $app
 lipo -archs $app/Contents/MacOS/Vincennes
+# Apple's model needs macOS 26. On 14 and 15 the app must still open, so the link has to be a weak one.
+if otool -l $app/Contents/MacOS/Vincennes | grep -B2 "name .*FoundationModels" | grep -q "cmd LC_LOAD_DYLIB"; then echo "FoundationModels is linked in a way that stops the app on macOS 14" >&2; exit 1; fi
+otool -L $app/Contents/MacOS/Vincennes | grep FoundationModels || echo "Built without Apple's model"
 lipo -archs $app/Contents/Helpers/vincennes
 $app/Contents/Helpers/vincennes version
 (cd dist && ditto -c -k --sequesterRsrc --keepParent Vincennes.app Vincennes.zip && shasum -a 256 Vincennes.zip | tee Vincennes.zip.sha256)

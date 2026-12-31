@@ -49,8 +49,8 @@ pub struct Piece {
 const STOP: &[&str] = &[
     "a", "about", "all", "an", "and", "any", "are", "as", "at", "be", "but", "by", "can", "do", "does", "for", "from", "get", "give",
     "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "just", "like", "make", "me", "my", "need", "not", "of", "on", "one",
-    "or", "our", "out", "please", "should", "so", "some", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to",
-    "up", "use", "want", "was", "we", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+    "or", "our", "out", "please", "s", "should", "so", "some", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+    "to", "up", "use", "want", "was", "we", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
 ];
 
 /// The words that carry meaning, in one form each.
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn words_come_in_one_form() {
-        assert_eq!(words("The TIDES, a boss's bus!"), ["tide", "boss", "bu"].map(str::to_owned));
+        assert_eq!(words("The TIDES, a boss's bus!"), ["tide", "boss", "bus"].map(str::to_owned));
     }
 
     proptest! {

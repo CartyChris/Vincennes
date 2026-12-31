@@ -432,7 +432,10 @@ public final class Studio {
     func send(_ text: String, attachments: [OutgoingFile] = []) async -> Bool {
         guard let bridge else { fail(CoreFailure.unavailable); return false }
         do {
-            if chat == nil { chat = try await bridge.call("chat.create", nextOptions.map { ["options": $0.json] } ?? [:]) }
+            if chat == nil {
+                let arguments: JSONValue = if let nextOptions { ["options": nextOptions.json] } else { [:] }
+                chat = try await bridge.call("chat.create", arguments)
+            }
             guard let id = chat?.id else { return false }
             let pair: SentPair = try await bridge.call("chat.send", [
                 "id": .string(id), "text": .string(text), "attachments": .array(attachments.map(\.json)),

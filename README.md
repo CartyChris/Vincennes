@@ -2,12 +2,44 @@
 
 An unofficial Mac app for [Venice AI](https://venice.ai). It is not made, endorsed or supported by Venice.ai.
 
-Vincennes puts four things in one window:
+Vincennes puts these in one window:
 
 - **The live Venice site.** You sign in on Venice's own page and use it as you would in a browser.
 - **A studio over the site.** Write prompts and paste them into Venice, keep a prompt library, or work through a job with a guided relay. You press Send yourself.
 - **An Artifact Lab.** It runs the pages, React components and scripts that Venice writes, presses their controls, checks them at three widths and lists what broke.
 - **Orchestration.** Agents, crews, model comparisons and builds that test and repair themselves, through Venice's official API.
+- **Your own engines.** Models in Ollama, LM Studio and other local servers, your command-line tools (Claude Code, Codex, Gemini CLI and more) and Apple's own model stand beside Venice's models everywhere.
+- **Boosts and better answers.** Prompts get standards, skills, memory and passages from your documents. Answers get checked, criticised, rewritten and merged from several models.
+- **A door for your other programs.** Claude Code, Codex and anything that takes an OpenAI address or an MCP server can use all of this from outside.
+
+## Your models and tools
+
+| What | How it gets in | What it needs |
+|---|---|---|
+| Ollama, LM Studio, llama.cpp, Jan, vLLM, KoboldCpp, GPT4All, MLX, Docker Model Runner | Found by itself while it runs. Others can be added by address. | Nothing |
+| Claude Code, Codex, Gemini CLI, Qwen Code, GitHub Copilot, OpenCode, Goose, Grok | Through the helper, with your own account for each | The helper |
+| Any other command-line tool | `vincennes cli add` | The helper |
+| Apple's on-device model | By itself | macOS 26 and Apple Intelligence |
+| Your MCP servers | `vincennes tool add` or `tool import` | The helper |
+
+The app is closed off from the rest of your Mac by Apple's sandbox, so it can't start other programs. A small second program can: the helper, which you start yourself. [docs/INSTALL.md](docs/INSTALL.md) says how.
+
+**Tools for every model.** Exact sums, memory, your documents, other models, the web, the Artifact Lab, one folder of yours, commands and your MCP tools. Models that can't call tools are told how to ask in words, so small local models can use them too. A change to a file, a command and one of your own tools always ask you first.
+
+**On Venice's site too.** Venice's terms bar scripts there, so nothing is injected. Instead, Relay writes a boosted message for you to paste. If the model on the site asks for a tool, copy its answer: the tool runs on your Mac, and the next message brings the result back. Check finds faults in an answer you copied and writes the follow-up.
+
+**Does a boost help?** That depends on the model and on what you ask. "Test the boost" answers your own prompts with and without it, and has a judge compare them without knowing which is which.
+
+## From Terminal and other programs
+
+```
+/Applications/Vincennes.app/Contents/Helpers/vincennes doctor
+/Applications/Vincennes.app/Contents/Helpers/vincennes ask "Why is the sky blue?"
+git diff | /Applications/Vincennes.app/Contents/Helpers/vincennes ask "Review this change"
+/Applications/Vincennes.app/Contents/Helpers/vincennes help
+```
+
+To let other programs in, turn on "Let other programs use Vincennes" on the Engines page. It shows the line for each program.
 
 ## What uses your account and what costs money
 
@@ -18,7 +50,10 @@ Vincennes puts four things in one window:
 | Artifact Lab tests | Not at all, they run on your Mac | Free |
 | "Fix in Venice" | Writes a message for you to send in your own chat | Your Venice account and plan |
 | "Fix with the API" | API key | Billed to your API balance |
-| Chats, Orchestrate, Media | API key | Billed to your API balance |
+| Chats and runs with Venice's models, Media | API key | Billed to your API balance |
+| Chats and runs with local models or Apple's | Not at all | Free |
+| Chats and runs with a command-line tool | Not at all | Your account and plan with that tool |
+| Skills, memory, documents, checks by rule | Not at all | Free. What they add goes to the model you ask. |
 | Prompt library | Not at all | Free |
 | Venice characters | API key | Uses your API key |
 
@@ -45,6 +80,14 @@ A build that tests and repairs its own page:
 The same prompt given to several models:
 
 ![A model comparison](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/08-arena.png)
+
+Models and tools on this Mac:
+
+![The Engines page](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/18-engines.png)
+
+An answer from Venice's site, checked, with the follow-up ready to paste:
+
+![The Relay panel with a checked answer](https://raw.githubusercontent.com/CartyChris/Vincennes/screenshots/21-site-check.png)
 
 ## Practice mode
 
@@ -74,11 +117,16 @@ Covered by automated tests:
 - the core, against a local stand-in for Venice's API
 - the Lab, in WebKit and Chromium, including a page that tries to reach the network
 - the Mac app, against a practice page and the same stand-in
+- local servers, command-line tools and MCP servers, against stand-ins that speak their formats
+- the helper, with small programs made for the test, and its sandbox on a real Mac
 
 Not tested:
 
 - **The app has never been opened signed in to Venice.**
 - **No live call to Venice's API has been made.**
+- **No real Ollama, LM Studio, Claude Code, Codex or other tool has been used with it.** Their formats come from their documentation.
+- Apple's model has been built in but never asked.
+- The helper has not been started from a downloaded copy, where macOS may block it.
 - The field names for background removal (cutout) uploads, price quotes and model constraints are inferred from Venice's published MCP client and docs. They may need changes.
 
 [docs/TESTING.md](docs/TESTING.md) has a short checklist for trying it with a real account.
@@ -95,7 +143,7 @@ Not tested:
 | Folder | What is in it |
 |---|---|
 | `app/` | The Mac app, in Swift |
-| `core/` | API client, orchestration, storage and rules, in Rust |
+| `core/` | API client, engines, orchestration, storage and rules, and the helper with its commands, in Rust |
 | `lab/` | The scripts that test an artifact, and the libraries it may use |
 | `scripts/` | Build and packaging |
 | `docs/` | [Design](docs/DESIGN.md), [core protocol](docs/PROTOCOL.md), [install](docs/INSTALL.md), [testing](docs/TESTING.md) |

@@ -225,7 +225,7 @@ pub fn reply(request: &Value) -> Reply {
         }
     } else if last.contains("TEST REPORT") {
         say(page(model != "practice-stubborn"))
-    } else if last.contains("Review this artifact") {
+    } else if last.contains("Review this artifact") || last.contains("Review this change") {
         say("OK")
     } else if wants_page(&last) {
         say(page(false))

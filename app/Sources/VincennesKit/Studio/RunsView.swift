@@ -262,7 +262,7 @@ private struct NewRun: View {
     private var isFree: Bool {
         var asked: [String?]
         switch type {
-        case "arena", "fuse": asked = Array(contenders) + [type == "fuse" ? resolve(model) : judge]
+        case "arena", "fuse": asked = contenders.map(Optional.some) + [type == "fuse" ? resolve(model) : judge]
         case "crew": asked = members.map { resolve($0.model) }
         case "code": asked = [worker ?? workers.first?.id, reviewer]
         case "build": asked = [resolve(model), reviewer]
