@@ -14,6 +14,7 @@ final class Drafts {
     var relayFolder: String?
     /// An answer copied from the site, to be checked.
     var answer = ""
+    var answerRequest = ""
     /// One for each media tool.
     var media: [String: String] = [:]
 }

@@ -33,7 +33,21 @@ struct SettingsView: View {
                 Section("Models") {
                     ModelMenu(title: "Chats", none: "Choose for me", selection: setting(\.defaultModel, "default_model"))
                     ModelMenu(title: "Build and test", none: "Same as chats", selection: setting(\.buildModel, "build_model"))
+                    ModelMenu(title: "Checks and critiques", none: "A free one, if there is one", selection: setting(\.criticModel, "critic_model"))
                     Button("Refresh the model list") { Task { await studio.refreshModels() } }
+                }
+                Section("Boost") {
+                    Toggle("Boost new chats and prompts for the site", isOn: boost(\.on))
+                    Group {
+                        Toggle("How to answer well", isOn: boost(\.standards))
+                        Toggle("Choose skills that fit", isOn: boost(\.autoSkills))
+                        Toggle("What Vincennes remembers", isOn: boost(\.memory))
+                        Toggle("My documents", isOn: boost(\.knowledge))
+                    }.disabled(!studio.settings.boost.on)
+                    Text("A boost adds these to a prompt when they fit. What is added goes to the model you ask, and shows under its answer.").font(.callout).foregroundStyle(Theme.quiet)
+                }
+                Section("This Mac") {
+                    Button("Local models, command-line tools and other programs…") { dismiss(); studio.section = .engines }
                 }
                 Section("Spending") {
                     Stepper("Stop for the day at \(Format.usd(studio.settings.dailyLimitUsd))", value: number(\.dailyLimitUsd, "daily_limit_usd"), in: 0...500, step: 1)
@@ -74,6 +88,13 @@ struct SettingsView: View {
     }
     private func setting(_ path: KeyPath<StudioSettings, String?>, _ name: String) -> Binding<String?> {
         Binding(get: { studio.settings[keyPath: path] }, set: { studio.change(.object([name: .optional($0)])) })
+    }
+    private func boost(_ path: WritableKeyPath<Boost, Bool>) -> Binding<Bool> {
+        Binding(get: { studio.settings.boost[keyPath: path] }, set: { value in
+            var changed = studio.settings.boost
+            changed[keyPath: path] = value
+            studio.change(["boost": changed.json])
+        })
     }
     private func number(_ path: KeyPath<StudioSettings, Double>, _ name: String) -> Binding<Double> {
         Binding(get: { studio.settings[keyPath: path] }, set: { studio.change(.object([name: .number($0)])) })

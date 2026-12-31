@@ -302,7 +302,14 @@ mod tests {
         let (send, port) = tokio::sync::oneshot::channel();
         let helper = Arc::new(Helper::new(place, jail));
         let stopping = stop.clone();
-        tokio::spawn(async move { helper.serve(stopping, |port| drop(send.send(port))).await.unwrap() });
+        tokio::spawn(async move {
+            helper
+                .serve(stopping, |port| {
+                    let _ = send.send(port);
+                })
+                .await
+                .unwrap()
+        });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         Rig { _dir: dir, home, url: format!("http://127.0.0.1:{}", port.await.unwrap()), token, stop, client }
     }

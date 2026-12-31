@@ -7,15 +7,22 @@ struct PromptsView: View {
     @State private var text = ""
     @State private var people: [Persona] = []
     @State private var personQuery = ""
-    @State private var showing = "prompts"
     @State private var doomed: Prompt?
 
     var body: some View {
+        @Bindable var studio = studio
         VStack(spacing: 0) {
-            Picker("Show", selection: $showing) { Text("Prompts").tag("prompts"); Text("Venice characters").tag("characters") }
-                .segments().frame(width: 300).frame(height: 44)
+            Picker("Show", selection: $studio.librarySection) { 
+                Text("Prompts").tag("prompts"); Text("Skills").tag("skills"); Text("Memory").tag("memory"); Text("Documents").tag("documents"); Text("Venice characters").tag("characters")
+            }.segments().frame(width: 560).frame(height: 44)
             Divider()
-            if showing == "prompts" { prompts } else { characters }
+            switch studio.librarySection {
+            case "skills": SkillsView()
+            case "memory": MemoryView()
+            case "documents": DocumentsView()
+            case "characters": characters
+            default: prompts
+            }
         }
     }
 

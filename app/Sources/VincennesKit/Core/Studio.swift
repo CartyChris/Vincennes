@@ -30,13 +30,17 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
 }
 
+/// What a relay on the site is for.
+enum RelayJob: String { case answer, build, steps }
+
 public enum PanelTab: String, CaseIterable, Identifiable, Sendable {
-    case compose, relay, lab
+    case compose, relay, check, lab
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .compose: "Compose"
         case .relay: "Relay"
+        case .check: "Check"
         case .lab: "Lab"
         }
     }
@@ -104,6 +108,9 @@ public final class Studio {
     var shelves: [Shelf] = []
     /// Runs that belong to a chat or a relay, by id. They are shown where they were started.
     var sideRuns: [String: Run] = [:]
+    var relayJob = RelayJob.answer
+    /// `prompts`, `skills`, `memory`, `documents` or `characters`.
+    var librarySection = "prompts"
     /// Settings for a chat that doesn't exist yet.
     var nextOptions: ChatOptions?
     private let apple = AppleModel()
@@ -350,6 +357,11 @@ public final class Studio {
     }
 
     // MARK: Boosts
+
+    /// The boost for new chats and for the site, as a menu changes it.
+    var defaultBoost: Binding<Boost> {
+        Binding(get: { self.settings.boost }, set: { self.settings.boost = $0; self.change(["boost": $0.json]) })
+    }
 
     /// A prompt with everything the boost adds, for the person's own Venice chat.
     func composed(_ text: String) async throws -> ComposedPrompt {
@@ -632,6 +644,7 @@ public final class Studio {
                 "kind": "agent", "goal": .string(question), "boost": self.settings.boost.json,
                 "tools": .array(tools.map { .string($0) }), "folder": .optional(folder),
             ])
+            if let id = self.relay?.id, self.relay?.state == "working" { self.relay = try await bridge.call("relay.get", ["id": .string(id)]) }
         }
     }
 
@@ -651,6 +664,8 @@ public final class Studio {
             let next: Relay = try await bridge.call("relay.capture", ["id": .string(relay.id), "text": .string(text)])
             self.relay = next
             self.panelTab = .relay
+            // Its tools may have ended while this answer was on its way.
+            if next.state == "working" { self.relay = try await bridge.call("relay.get", ["id": .string(next.id)]) }
             if next.state == "testing", let id = next.artifact {
                 let made: Artifact = try await bridge.call("artifact.get", ["id": .string(id)])
                 self.artifact = made

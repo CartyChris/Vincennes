@@ -107,7 +107,7 @@ struct BoostMenu: View {
                 }
             }.disabled(!boost.on)
             Divider()
-            Button("Skills, memory and documents…") { studio.section = .library }
+            Button("Skills, memory and documents…") { studio.librarySection = "skills"; studio.section = .library }
         } label: {
             Label(boost.on ? "Boost on" : "Boost off", systemImage: boost.on ? "bolt.fill" : "bolt.slash")
         }
