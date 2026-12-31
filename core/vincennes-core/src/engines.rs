@@ -536,7 +536,7 @@ impl Inner {
 }
 
 /// Reasoning that a model writes into its answer between `<think>` tags, taken out while it streams.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Thinks {
     held: String,
     place: Place,

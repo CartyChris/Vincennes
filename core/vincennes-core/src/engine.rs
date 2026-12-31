@@ -156,7 +156,7 @@ impl Spec {
     fn folder(&self) -> Option<&str> {
         match self {
             Self::Agent { folder, .. } | Self::Crew { folder, .. } | Self::Tools { folder, .. } => folder.as_deref(),
-            Self::Code { folder, .. } => Some(folder),
+            Self::Code { folder, .. } => Some(folder.as_str()),
             _ => None,
         }
         .map(str::trim)

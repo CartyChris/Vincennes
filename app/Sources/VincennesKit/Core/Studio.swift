@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 public enum Place: String, CaseIterable, Identifiable, Sendable {
-    case site, chats, runs, lab, media, library
+    case site, chats, runs, lab, media, library, engines
     public var id: String { rawValue }
     var title: String {
         switch self {
@@ -12,7 +12,8 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
         case .runs: "Orchestrate"
         case .lab: "Artifact Lab"
         case .media: "Media"
-        case .library: "Prompts"
+        case .library: "Prompts and skills"
+        case .engines: "Engines"
         }
     }
     var symbol: String {
@@ -23,6 +24,7 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
         case .lab: "testtube.2"
         case .media: "photo.on.rectangle.angled"
         case .library: "text.book.closed"
+        case .engines: "cpu"
         }
     }
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
@@ -94,12 +96,26 @@ public final class Studio {
     var jobs: [Job] = []
     var prompts: [Prompt] = []
 
+    var engines = Engines()
+    var lookingForEngines = false
+    var gateway = GatewayState()
+    var skills: [Skill] = []
+    var memories: [Memory] = []
+    var shelves: [Shelf] = []
+    /// Runs that belong to a chat or a relay, by id. They are shown where they were started.
+    var sideRuns: [String: Run] = [:]
+    /// Settings for a chat that doesn't exist yet.
+    var nextOptions: ChatOptions?
+    private let apple = AppleModel()
+
     private(set) var scripts: LabScripts?
     private var noticeTask: Task<Void, Never>?
     /// Counts what the person opened, so that a slow answer can't replace a newer choice.
     private var opened = 0
 
     public var isPractice: Bool { info?.practice ?? false }
+    /// Something can answer: Venice with a key, or a model on this Mac.
+    var canAsk: Bool { hasKey || models.contains { $0.isFree && $0.kind == "text" } }
 
     public init(bridge: CoreBridge?, practice: Bool = false) {
         self.bridge = bridge
@@ -122,6 +138,7 @@ public final class Studio {
             hasKey = (try await bridge.call("key.status") as KeyStatus).present
             try await reloadLists()
         } catch { fail(error) }
+        await findEngines(quietly: true)
         if hasKey { await refreshModels(quietly: true) }
         if let home = URL(string: settings.homeUrl) { site.home = home }
         // A relay that was testing when the app quit picks up where it was.
@@ -138,6 +155,10 @@ public final class Studio {
         jobs = try await bridge.call("job.list")
         prompts = try await bridge.call("prompt.list")
         spend = try await bridge.call("spend.today")
+        skills = try await bridge.call("skill.list")
+        memories = try await bridge.call("memory.list")
+        shelves = try await bridge.call("shelf.list")
+        gateway = try await bridge.call("gateway.status")
         let relays: [Relay] = try await bridge.call("relay.list")
         relay = relays.first { $0.state != "done" }
     }
@@ -179,6 +200,8 @@ public final class Studio {
     private struct RunDelta: Decodable { var run: String; var lane: String; var step: String; var text: String }
     private struct LabRequest: Decodable { var request: String; var artifact: String; var version: Int }
     private struct JobChange: Decodable { var job: Job }
+    private struct RelayChange: Decodable { var relay: Relay }
+    private struct AppleRequest: Decodable { var request: String; var system: String; var prompt: String; var temperature: Double? }
 
     private func handle(_ name: String, _ data: Data) {
         let decoder = CoreBridge.decoder
@@ -197,6 +220,7 @@ public final class Studio {
         case "run.updated":
             guard let change = try? decoder.decode(RunChange.self, from: data) else { return }
             if run?.id == change.run.id { run = change.run }
+            if change.run.origin == "chat" || change.run.origin == "relay" { sideRuns[change.run.id] = change.run }
             if !change.run.isActive { refreshAfterSpending(artifacts: true) }
             if let index = runs.firstIndex(where: { $0.id == change.run.id }) { runs[index].status = change.run.status }
         case "run.delta":
@@ -204,6 +228,12 @@ public final class Studio {
                   let lane = run?.lanes.firstIndex(where: { $0.id == delta.lane }),
                   let step = run?.lanes[lane].steps.lastIndex(where: { $0.id == delta.step }) else { return }
             run?.lanes[lane].steps[step].text += delta.text
+        case "relay.updated":
+            guard let change = try? decoder.decode(RelayChange.self, from: data), relay?.id == change.relay.id else { return }
+            relay = change.relay
+        case "apple.request":
+            guard let request = try? decoder.decode(AppleRequest.self, from: data), let bridge else { return }
+            apple.answer(request.request, system: request.system, prompt: request.prompt, temperature: request.temperature, bridge: bridge)
         case "lab.request":
             guard let request = try? decoder.decode(LabRequest.self, from: data) else { return }
             answerLab(request.request, artifact: request.artifact, version: request.version)
@@ -257,6 +287,108 @@ public final class Studio {
         act { bridge in self.settings = try await bridge.call("settings.set", setting) }
     }
 
+    // MARK: Engines
+
+    /// Looks for model servers, command-line tools and Apple's own model.
+    func findEngines(quietly: Bool = false) async {
+        guard let bridge, !lookingForEngines else { return }
+        lookingForEngines = true
+        defer { lookingForEngines = false }
+        do {
+            // Practice mode shows stand-ins only, so that it looks the same on every Mac.
+            if !isPractice { try await bridge.run("apple.status", apple.status) }
+            take(try await bridge.callAsync("engines.refresh"))
+            gateway = try await bridge.call("gateway.status")
+        } catch { if !quietly { fail(error) } }
+    }
+
+    private func take(_ found: Engines) {
+        engines = found
+        models = found.models
+    }
+
+    func addServer(name: String, url: String, onDone: @escaping @MainActor () -> Void) {
+        act { bridge in
+            self.settings = try await bridge.call("engines.add_server", ["name": .string(name), "url": .string(url)])
+            onDone()
+            await self.findEngines()
+        }
+    }
+
+    func removeServer(_ id: String) {
+        act { bridge in
+            self.settings = try await bridge.call("engines.remove_server", ["id": .string(id)])
+            await self.findEngines()
+        }
+    }
+
+    func connectHelper(_ code: String, onDone: @escaping @MainActor () -> Void) {
+        act { bridge in
+            self.take(try await bridge.callAsync("helper.link", ["code": .string(code)]))
+            onDone()
+            self.say("The helper is connected.")
+        }
+    }
+
+    func disconnectHelper() {
+        act { bridge in
+            try await bridge.run("helper.unlink")
+            await self.findEngines()
+        }
+    }
+
+    func openGateway(_ on: Bool) {
+        act { bridge in
+            self.settings = try await bridge.call("settings.set", ["gateway": .bool(on)])
+            // The port opens a moment later.
+            for _ in 0..<40 {
+                self.gateway = try await bridge.call("gateway.status")
+                if self.gateway.on == on { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
+    // MARK: Boosts
+
+    /// A prompt with everything the boost adds, for the person's own Venice chat.
+    func composed(_ text: String) async throws -> ComposedPrompt {
+        guard let bridge else { throw CoreFailure.unavailable }
+        return try await bridge.call("boost.compose", ["text": .string(text), "boost": settings.boost.json])
+    }
+
+    func remember(_ text: String, always: Bool = false, id: String? = nil) {
+        act { bridge in
+            var arguments: [String: JSONValue] = ["text": .string(text), "always": .bool(always)]
+            if let id { arguments["id"] = .string(id) }
+            let _: Memory = try await bridge.call("memory.save", .object(arguments))
+            self.memories = try await bridge.call("memory.list")
+        }
+    }
+
+    func forget(_ memory: Memory) {
+        act { bridge in
+            try await bridge.run("memory.delete", ["id": .string(memory.id)])
+            self.memories = try await bridge.call("memory.list")
+        }
+    }
+
+    /// The run behind an answer, fetched when it isn't known yet.
+    func loadSideRun(_ id: String) {
+        guard sideRuns[id] == nil else { return }
+        act { bridge in self.sideRuns[id] = try await bridge.call("run.get", ["id": .string(id)]) }
+    }
+
+    /// Asks for the folder of one project. Only its path is used: the helper does the work there.
+    func chooseFolder() -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Use this folder"
+        panel.message = "Models can read this folder. They ask you before they change a file or run a command."
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
     // MARK: Chats
 
     func openChat(_ id: String) {
@@ -277,7 +409,7 @@ public final class Studio {
             if let model { arguments["model"] = .string(model) }
             if let persona {
                 arguments["title"] = .string(persona.name)
-                arguments["options"] = ChatOptions(webSearch: "off", characterSlug: persona.slug).json
+                arguments["options"] = ChatOptions(webSearch: "off", characterSlug: persona.slug, boost: Boost(on: false)).json
             }
             self.chat = try await bridge.call("chat.create", .object(arguments))
             self.chats = try await bridge.call("chat.list")
@@ -288,7 +420,7 @@ public final class Studio {
     func send(_ text: String, attachments: [OutgoingFile] = []) async -> Bool {
         guard let bridge else { fail(CoreFailure.unavailable); return false }
         do {
-            if chat == nil { chat = try await bridge.call("chat.create") }
+            if chat == nil { chat = try await bridge.call("chat.create", nextOptions.map { ["options": $0.json] } ?? [:]) }
             guard let id = chat?.id else { return false }
             let pair: SentPair = try await bridge.call("chat.send", [
                 "id": .string(id), "text": .string(text), "attachments": .array(attachments.map(\.json)),
@@ -346,10 +478,9 @@ public final class Studio {
         }
     }
 
-    func decide(_ approval: Approval, _ decision: String) {
-        guard let run else { return }
+    func decide(_ approval: Approval, _ decision: String, run: String) {
         act { bridge in
-            try await bridge.run("run.approve", ["run": .string(run.id), "approval": .string(approval.id), "decision": .string(decision)])
+            try await bridge.run("run.approve", ["run": .string(run), "approval": .string(approval.id), "decision": .string(decision)])
         }
     }
 
@@ -492,6 +623,21 @@ public final class Studio {
     func startRelay(steps: [String], goal: String) {
         let list = steps.enumerated().map { index, text in JSONValue.object(["title": .string("Step \(index + 1)"), "prompt": .string(text)]) }
         act { bridge in self.relay = try await bridge.call("relay.start", ["kind": "steps", "goal": .string(goal), "steps": .array(list)]) }
+    }
+
+    /// One question for the person's own Venice chat, with a boost and with tools that run on this Mac.
+    func startRelay(question: String, tools: [String], folder: String?) {
+        act { bridge in
+            self.relay = try await bridge.call("relay.start", [
+                "kind": "agent", "goal": .string(question), "boost": self.settings.boost.json,
+                "tools": .array(tools.map { .string($0) }), "folder": .optional(folder),
+            ])
+        }
+    }
+
+    func followUp(_ text: String) {
+        guard let relay else { return }
+        act { bridge in self.relay = try await bridge.call("relay.again", ["id": .string(relay.id), "prompt": .string(text)]) }
     }
 
     func pasteRelayStep() {
