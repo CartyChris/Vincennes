@@ -9,6 +9,11 @@ final class Drafts {
     var goal = ""
     var relayGoal = ""
     var relaySteps = ["", ""]
+    var question = ""
+    var relayTools: Set<String> = ["calculate", "recall", "look_up"]
+    var relayFolder: String?
+    /// An answer copied from the site, to be checked.
+    var answer = ""
     /// One for each media tool.
     var media: [String: String] = [:]
 }
@@ -30,6 +35,7 @@ public struct RootView: View {
                 case .lab: LabView()
                 case .media: MediaView()
                 case .library: PromptsView()
+                case .engines: EnginesView()
                 }
             }
             .frame(minWidth: 760, minHeight: 520)
@@ -137,8 +143,9 @@ struct CommandPalette: View {
         list += [
             Item(id: "new-chat", title: "New API chat", detail: "⌘N", symbol: "square.and.pencil") { studio.chat = nil; studio.section = .chats },
             Item(id: "new-run", title: "New run", detail: "⇧⌘N", symbol: "plus") { studio.run = nil; studio.newRunOpen = true; studio.section = .runs },
-            Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.panelOpen = true },
+            Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.relayJob = .build; studio.panelOpen = true },
             Item(id: "tab", title: "New Venice tab", detail: "⌘T", symbol: "plus.square.on.square") { studio.section = .site; studio.site.open() },
+            Item(id: "boosted", title: "Ask on Venice with a boost", detail: "Venice", symbol: "bolt.fill") { studio.section = .site; studio.panelTab = .relay; studio.relayJob = .answer; studio.panelOpen = true },
             Item(id: "clip", title: "Test the code on the clipboard", detail: "Artifact Lab", symbol: "testtube.2") {
                 studio.labFromText(NSPasteboard.general.string(forType: .string) ?? "", source: ["type": "manual"], inPanel: false)
             },

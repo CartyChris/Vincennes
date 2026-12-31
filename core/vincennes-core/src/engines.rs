@@ -542,7 +542,7 @@ pub struct Thinks {
     place: Place,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 enum Place {
     #[default]
     Start,
