@@ -35,6 +35,10 @@ fn start(dir: &Path, base: &str, events: &Events, adjust: impl FnOnce(&mut Inner
     Core::build(&config, on_event, adjust).unwrap_or_else(|e| panic!("{e}"))
 }
 
+fn server(id: &str, root: &str, path: &str) -> crate::engines::Server {
+    crate::engines::Server { id: id.into(), name: format!("The {id} server"), url: format!("{root}{path}") }
+}
+
 impl Rig {
     fn new() -> Self {
         Self::with(Options::default(), |_| {})
@@ -47,12 +51,19 @@ impl Rig {
     fn with(options: Options, adjust: impl FnOnce(&mut Inner)) -> Self {
         let mock = vincennes_mock::start(options).unwrap();
         let (dir, events) = (tempfile::tempdir().unwrap(), Events::default());
+        let root = mock.base_url.trim_end_matches("/api/v1").to_owned();
         let core = start(dir.path(), &mock.base_url, &events, |inner| {
+            // Nothing that really runs on this machine takes part in a test.
+            inner.probe_only = Some(vec![server("practice", &root, "/local/v1"), server("ollama", &root, "/ollama/v1")]);
+            inner.gateway_port = 0;
+            inner.helper_root = Some(format!("{root}/helper"));
             inner.poll_every = Duration::from_millis(20);
             adjust(inner);
         });
         let rig = Self { core: Some(core), mock, events, read: AtomicUsize::new(0), answers: Mutex::default(), dir };
         rig.ok("key.set", json!({"key": SENTINEL}));
+        // Boosts have tests of their own. The others look at what is sent without one.
+        rig.ok("settings.set", json!({"boost": {"on": false}}));
         rig.op("models.refresh", json!({})).unwrap();
         rig
     }
@@ -63,7 +74,11 @@ impl Rig {
 
     fn restart(&mut self) {
         drop(self.core.take());
-        self.core = Some(start(self.dir.path(), &self.mock.base_url, &self.events, |i| i.poll_every = Duration::from_millis(20)));
+        self.core = Some(start(self.dir.path(), &self.mock.base_url, &self.events, |i| {
+            i.probe_only = Some(Vec::new());
+            i.gateway_port = 0;
+            i.poll_every = Duration::from_millis(20);
+        }));
         self.ok("key.set", json!({"key": SENTINEL}));
     }
 
@@ -257,8 +272,17 @@ fn every_command_in_the_protocol_exists() {
         "characters",
         "prompt",
         "nav",
+        "engines",
+        "apple",
+        "helper",
+        "gateway",
+        "skill",
+        "memory",
+        "shelf",
+        "boost",
+        "answer",
     ];
-    let events = ["chat.delta", "chat.message", "run.updated", "run.delta", "lab.request", "job.updated"];
+    let events = ["relay.updated", "apple.request", "chat.delta", "chat.message", "run.updated", "run.delta", "lab.request", "job.updated"];
     let mut found = BTreeSet::from(["search".to_owned()]);
     for quoted in text.split('`').skip(1).step_by(2) {
         let word: String = quoted.split([' ', '{']).next().unwrap().to_owned();
@@ -864,7 +888,7 @@ fn permission_for_a_run_covers_only_that_host_or_tool() {
     let handle = lock(&rig.inner().runs)[&id].clone();
     let ask = |tool: Tool, host: Option<&str>, decision: Option<&str>| {
         let work = {
-            let (handle, ask) = (handle.clone(), Ask { tool, summary: "s".into(), cost_usd: None, host: host.map(str::to_owned) });
+            let (handle, ask) = (handle.clone(), Ask { summary: "s".into(), host: host.map(str::to_owned), ..Ask::new(tool) });
             rig.inner().handle.spawn(async move { handle.permitted("lane-0", "s1", ask).await.unwrap() })
         };
         if let Some(decision) = decision {
@@ -927,7 +951,6 @@ fn limits_stop_a_run() {
     assert_eq!(run["status"], "stopped");
     assert!(run["reason"].as_str().unwrap().contains("spending limit"), "{run}");
     assert_eq!(rig.err("run.start", json!({"spec": agent("practice-small", json!({"max_usd": 0}))}))["code"], "invalid");
-    assert_eq!(rig.err("run.start", json!({"spec": agent("practice-plain", json!({}))}))["code"], "invalid", "this model has no tools");
 }
 
 #[test]
@@ -1487,4 +1510,603 @@ fn the_key_never_leaves_the_header() {
             assert!(!bytes.windows(part.len()).any(|w| w == part), "{name} holds part of the key");
         }
     }
+}
+
+// Models on this Mac -----------------------------------------------------------------------------------------------------------
+
+/// A rig with the helper connected and every engine found.
+fn with_engines() -> Rig {
+    let rig = Rig::new();
+    *lock(&rig.inner().link) = Some(crate::link::Link::practice());
+    rig.op("engines.refresh", json!({})).unwrap();
+    rig
+}
+
+fn ids(models: &Value) -> Vec<String> {
+    models.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn engines_are_found_and_listed_beside_venice() {
+    let rig = Rig::new();
+    let before = rig.op("engines.refresh", json!({})).unwrap();
+    assert_eq!((before["helper"]["linked"].clone(), before["apple"]["available"].clone()), (json!(false), json!(false)));
+    *lock(&rig.inner().link) = Some(crate::link::Link::practice());
+    rig.ok("apple.status", json!({"available": true, "context_tokens": 4096}));
+    let found = rig.op("engines.refresh", json!({})).unwrap();
+    let all = ids(&found["models"]);
+    for id in [
+        "practice-small",
+        "local:practice/local-small",
+        "local:ollama/harbor:8b",
+        "local:ollama/plain:1b",
+        "cli:claude",
+        "cli:claude/opus",
+        "apple:on-device",
+    ] {
+        assert!(all.iter().any(|m| m == id), "{id} is missing from {all:?}");
+    }
+    assert_eq!(ids(&rig.ok("models.list", json!({}))), all);
+    let text = ids(&rig.ok("models.list", json!({"kind": "text"})));
+    assert!(!text.contains(&"local:practice/local-embed".to_owned()));
+    let of = |id: &str| found["models"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+    assert_eq!(of("local:ollama/harbor:8b")["capabilities"], json!(["supportsFunctionCalling", "supportsVision", "supportsReasoning"]));
+    assert_eq!(
+        (of("local:ollama/harbor:8b")["context_tokens"].clone(), of("local:practice/local-small")["context_tokens"].clone()),
+        (json!(131072), json!(32768))
+    );
+    assert_eq!((of("practice-small")["engine"].clone(), of("cli:claude")["engine"].clone()), (json!("venice"), json!("cli")));
+    rig.ok("helper.unlink", json!({}));
+    assert!(!ids(&rig.ok("models.list", json!({}))).contains(&"cli:claude".to_owned()));
+}
+
+#[test]
+fn local_models_answer_without_a_key_and_for_nothing() {
+    let rig = with_engines();
+    rig.ok("key.clear", json!({}));
+    rig.ok("settings.set", json!({"daily_limit_usd": 0}));
+    for model in ["local:practice/local-small", "local:ollama/harbor:8b", "local:ollama/plain:1b", "cli:claude", "cli:claude/opus"] {
+        let answer = rig.ask(model, "How do boats float?");
+        assert_eq!(answer["status"], "done", "{model}: {answer}");
+        assert!(answer["text"].as_str().unwrap().contains("practice answer"), "{model}: {answer}");
+        assert_eq!(answer["cost_usd"], 0.0, "{model}");
+        assert!(answer["usage"]["output_tokens"].as_u64().unwrap() > 0, "{model}");
+    }
+    assert_eq!(rig.ok("spend.today", json!({}))["calls"], 0);
+    // A chat without a model of its own falls back to one that can answer now.
+    let chat = rig.chat(json!({}));
+    assert_eq!(rig.send(&chat, "Hello there")["status"], "done");
+    // Venice's key goes to Venice only.
+    rig.ok("key.set", json!({"key": SENTINEL}));
+    rig.ask("local:ollama/harbor:8b", "Again");
+    for r in rig.mock.requests() {
+        let near = ["/local/", "/ollama/", "/helper/"].iter().any(|p| r.path.starts_with(p));
+        assert!(!near || !r.authorization.unwrap_or_default().contains(SENTINEL), "{}", r.path);
+    }
+    let sent = rig.bodies("/ollama/api/chat").pop().unwrap();
+    assert!(sent["options"]["num_ctx"].as_u64().unwrap() >= 8192);
+}
+
+#[test]
+fn a_local_server_that_is_gone_is_named() {
+    let rig = with_engines();
+    let gone = vec![server("practice", "http://127.0.0.1:9", "/v1")];
+    // The list still holds the model, but nobody answers any more.
+    let rig2 = Rig::with(Options::default(), |i| i.probe_only = Some(gone));
+    *lock(&rig2.inner().engine_models) = lock(&rig.inner().engine_models).clone();
+    let answer = rig2.ask("local:practice/local-small", "Hello");
+    assert_eq!((answer["status"].clone(), answer["error"]["code"].clone()), (json!("failed"), json!("network")));
+    assert!(answer["error"]["message"].as_str().unwrap().contains("The practice server isn't answering"), "{answer}");
+}
+
+#[test]
+fn apples_model_answers_through_the_shell() {
+    let rig = Rig::new();
+    assert_eq!(rig.ask("apple:on-device", "Hi")["error"]["code"], "model_not_found");
+    rig.ok("apple.status", json!({"available": true}));
+    rig.op("engines.refresh", json!({})).unwrap();
+    let chat = rig.chat(json!({"model": "apple:on-device", "system": "Be brief."}));
+    let sent = rig.ok("chat.send", json!({"id": chat, "text": "Hello"}));
+    let asked = rig.wait(|e| e["event"] == "apple.request");
+    assert_eq!((asked["prompt"].clone(), asked["system"].clone()), (json!("Hello"), json!("Be brief.")));
+    assert_eq!(rig.ok("apple.piece", json!({"request": asked["request"], "text": "Hi "}))["wanted"], true);
+    rig.ok("apple.piece", json!({"request": asked["request"], "text": "there", "done": true}));
+    assert_eq!(rig.finished(&sent["assistant"]["id"])["text"], "Hi there");
+    assert_eq!(rig.ok("apple.piece", json!({"request": asked["request"], "text": "late"}))["wanted"], false);
+}
+
+#[test]
+fn servers_can_be_added_near_and_not_far() {
+    let rig = Rig::new();
+    let settings = rig.ok("engines.add_server", json!({"name": "Studio", "url": "http://192.168.1.7:1234"}));
+    assert_eq!(settings["local_servers"][0]["url"], "http://192.168.1.7:1234/v1");
+    assert_eq!(rig.err("engines.add_server", json!({"name": "Far", "url": "https://api.example.com"}))["code"], "invalid");
+    let id = settings["local_servers"][0]["id"].clone();
+    assert_eq!(rig.ok("engines.remove_server", json!({"id": id}))["local_servers"], json!([]));
+}
+
+// Tools that reach the Mac --------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_model_without_tool_calls_uses_every_tool_by_text() {
+    let rig = with_engines();
+    rig.ok("memory.save", json!({"text": "The boats leave from pier four."}));
+    rig.ok("shelf.save", json!({"title": "Harbor", "files": {"boats.md": "# Boats\n\nBoats leave at nine from pier four."}}));
+    let tools = [
+        "calculate",
+        "recall",
+        "remember",
+        "look_up",
+        "ask_model",
+        "list_disk",
+        "read_disk",
+        "find_disk",
+        "write_disk",
+        "edit_disk",
+        "run_command",
+        "mcp_tools",
+    ];
+    for model in ["local:ollama/plain:1b", "cli:claude"] {
+        let spec = json!({"type": "agent", "goal": "Look at the tide", "model": model, "tools": tools, "folder": "/Users/me/code/tide", "limits": {"max_steps": 40}});
+        let run = rig.simple_run(spec);
+        assert_eq!((run["status"].clone(), run["result"].clone()), (json!("done"), json!("Finished with 12 tools.")), "{model}: {run:#}");
+        let asked: Vec<_> = run["approvals"].as_array().unwrap().iter().map(|a| a["tool"].as_str().unwrap()).collect();
+        assert_eq!(asked, ["remember", "write_disk", "edit_disk", "run_command", "mcp_tools"], "{model}");
+        let of = |tool: &str| run["approvals"].as_array().unwrap().iter().find(|a| a["tool"] == tool).unwrap().clone();
+        assert_eq!(of("run_command")["detail"], "npm test");
+        assert_eq!(of("write_disk")["detail"], "-high tide\n+low tide\n");
+        assert_eq!(
+            (of("remember")["once_only"].clone(), of("mcp_tools")["once_only"].clone(), of("run_command")["once_only"].clone()),
+            (json!(true), json!(true), json!(false))
+        );
+        let failed: Vec<_> = run["lanes"][0]["steps"].as_array().unwrap().iter().filter(|s| s["status"] == "failed").collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+        assert!(run["lanes"][0]["steps"].to_string().contains("19.5 * 4 = 78"));
+    }
+    // What is written is what was shown.
+    let writes: Vec<Value> = rig.bodies("/helper/fs/write").into_iter().filter(|b| b["preview"] == false).collect();
+    assert!(writes.len() == 4 && writes.iter().all(|w| w["was"] == "12-a"));
+    assert!(rig.ok("memory.list", json!({})).to_string().contains("Prefers morning boats."));
+}
+
+#[test]
+fn a_refused_change_is_not_made() {
+    let rig = with_engines();
+    let spec = json!({"type": "agent", "goal": "Change it", "model": "local:ollama/plain:1b", "tools": ["write_disk", "run_command", "remember"], "folder": "/Users/me/code/tide"});
+    let run = rig.run(spec, lab, |_| "deny");
+    assert_eq!(run["status"], "done");
+    assert!(rig.bodies("/helper/run").is_empty() && rig.bodies("/helper/fs/write").iter().all(|b| b["preview"] == true));
+    assert_eq!(rig.ok("memory.list", json!({})), json!([]));
+}
+
+#[test]
+fn files_and_commands_need_the_helper_and_a_folder() {
+    let rig = Rig::new();
+    let spec = json!({"type": "agent", "goal": "g", "model": "practice-small", "tools": ["run_command"], "folder": "/x/y/z"});
+    assert!(rig.err("run.start", json!({"spec": spec}))["message"].as_str().unwrap().contains("helper"));
+    let rig = with_engines();
+    let run = rig.simple_run(json!({"type": "agent", "goal": "g", "model": "local:ollama/plain:1b", "tools": ["read_disk"]}));
+    assert!(run["lanes"][0]["steps"].to_string().contains("No folder was chosen"), "{run:#}");
+    assert!(rig.bodies("/helper/fs/read").is_empty());
+}
+
+#[test]
+fn with_files_at_hand_looking_outside_is_asked_every_time() {
+    use crate::engine::Ask;
+    use crate::tools::Tool;
+    let rig = with_engines();
+    let id = rig.ok("run.start", json!({"spec": {"type": "agent", "goal": "wait", "model": "slow", "folder": "/Users/me/code/tide"}}))
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let handle = lock(&rig.inner().runs)[&id].clone();
+    for (tool, asks_again) in [(Tool::WebSearch, true), (Tool::RunCommand, false)] {
+        for round in 0..2 {
+            let (handle, ask) = (handle.clone(), Ask { summary: "s".into(), ..Ask::new(tool) });
+            let work = rig.inner().handle.spawn(async move { handle.permitted("lane-0", "s1", ask).await.unwrap() });
+            if round == 0 || asks_again {
+                let open = |run: &Value| run["approvals"].as_array().unwrap().iter().find(|a| a["state"] == "open").cloned();
+                let end = Instant::now() + Duration::from_secs(5);
+                let approval = loop {
+                    if let Some(a) = open(&rig.ok("run.get", json!({"id": id}))) {
+                        break a;
+                    }
+                    assert!(Instant::now() < end, "{tool:?} did not ask in round {round}");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                assert_eq!(approval["once_only"], asks_again);
+                rig.ok("run.approve", json!({"run": id, "approval": approval["id"], "decision": "always_this_run"}));
+            }
+            let allowed = rig.inner().handle.block_on(async { tokio::time::timeout(Duration::from_secs(2), work).await });
+            assert!(allowed.expect("it asked again").unwrap());
+        }
+    }
+    rig.ok("run.cancel", json!({"id": id}));
+}
+
+#[test]
+fn a_chat_with_tools_shows_its_answer_and_keeps_its_run() {
+    let rig = with_engines();
+    let options = json!({"tools": ["calculate", "run_command"], "boost": {"on": true, "memory": false, "knowledge": false}});
+    let chat = rig.chat(json!({"model": "practice-small", "options": options}));
+    let answer = rig.send(&chat, "What is 19.5 times 4?");
+    assert_eq!((answer["status"].clone(), answer["text"].as_str().unwrap().starts_with("Finished")), (json!("done"), true), "{answer}");
+    let run = rig.ok("run.get", json!({"id": answer["run"]}));
+    assert_eq!((run["origin"].clone(), run["status"].clone()), (json!("chat"), json!("done")));
+    assert_eq!(rig.ok("run.list", json!({})), json!([]), "it is not among the person's own runs");
+    let first = &rig.bodies("/chat/completions")[0];
+    assert_eq!(first["tools"].as_array().unwrap().len(), 1, "without a folder there are no commands");
+    // The next question has the whole conversation.
+    rig.send(&chat, "And times 5?");
+    let last = rig.bodies("/chat/completions").pop().unwrap().to_string();
+    assert!(last.contains("19.5 times 4") && last.contains("And times 5"));
+    rig.ok("chat.delete", json!({"id": chat}));
+    assert_eq!(rig.err("run.get", json!({"id": run["id"]}))["code"], "not_found");
+}
+
+#[test]
+fn a_command_line_tool_works_until_the_check_passes() {
+    let rig = with_engines();
+    let spec = json!({"type": "code", "goal": "Lower the tide", "folder": "/Users/me/code/tide", "model": "cli:claude", "check": "npm test", "reviewer_model": "practice-small"});
+    let run = rig.simple_run(spec.clone());
+    assert_eq!(run["status"], "done", "{run:#}");
+    assert!(run["result"].as_str().unwrap().starts_with("Done, and `npm test` passes."), "{}", run["result"]);
+    let asked = run["approvals"].as_array().unwrap();
+    assert!(asked.len() == 1 && asked[0]["detail"].as_str().unwrap().contains("npm test"));
+    let work = rig.bodies("/helper/cli/work");
+    assert_eq!((work.len(), work[0]["folder"].clone()), (2, json!("/Users/me/code/tide")));
+    assert!(work[1]["prompt"].as_str().unwrap().contains("tide is high"), "the failure goes back");
+    // A no at the start means that nothing happens.
+    let run = rig.run(spec, lab, |_| "deny");
+    assert_eq!(run["status"], "stopped");
+    assert_eq!(rig.bodies("/helper/cli/work").len(), 2);
+    let venice = json!({"type": "code", "goal": "g", "folder": "/a/b/c", "model": "practice-small"});
+    assert_eq!(rig.err("run.start", json!({"spec": venice}))["code"], "invalid");
+    let shell = json!({"type": "code", "goal": "g", "folder": "/a/b/c", "model": "cli:claude", "check": "make && rm x"});
+    assert!(rig.err("run.start", json!({"spec": shell}))["message"].as_str().unwrap().contains("shell"));
+}
+
+// Better answers ---------------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_boost_adds_what_is_known_and_says_so() {
+    let rig = Rig::new();
+    rig.ok("memory.save", json!({"text": "Sails a small boat called Heron.", "always": true}));
+    rig.ok("memory.save", json!({"text": "Allergic to pointless meetings."}));
+    let shelf =
+        rig.ok("shelf.save", json!({"title": "Harbor", "files": {"tides.md": "# Tides\n\nHigh tide in the harbor is at nine in winter."}}));
+    let skill = rig.ok("skill.save", json!({"title": "", "body": "---\nname: Tide tables\ndescription: Reading tide tables for a harbor\n---\n\nAlways name the harbor."}));
+    assert_eq!(skill["title"], "Tide tables");
+    let chat = rig.chat(
+        json!({"model": "practice-small", "system": "Answer in French.", "options": {"boost": {"on": true, "skills": [skill["id"]]}}}),
+    );
+    let answer = rig.send(&chat, "When is high tide in the harbor?");
+    let system = rig.bodies("/chat/completions")[0]["messages"][0]["content"].as_str().unwrap().to_owned();
+    for part in ["HOW TO ANSWER", "Always name the harbor.", "called Heron", "at nine in winter", "Answer in French."] {
+        assert!(system.contains(part), "{part} is missing:\n{system}");
+    }
+    assert!(!system.contains("pointless meetings"), "what has nothing to do with it stays out");
+    assert!(system.trim_end().ends_with("Answer in French."), "the person's own words come last");
+    let used: Vec<_> = answer["used"].as_array().unwrap().iter().map(|u| u["kind"].as_str().unwrap()).collect();
+    assert_eq!(used, ["skill", "memory", "knowledge"]);
+    assert_eq!(rig.ok("chat.get", json!({"id": chat}))["system"], "Answer in French.", "the chat itself is not changed");
+
+    let composed = rig.ok("boost.compose", json!({"text": "When is high tide?", "boost": {"on": true}}));
+    assert!(composed["text"].as_str().unwrap().starts_with("When is high tide?\n\n---\nNotes for this answer."));
+    assert_eq!(rig.op("boost.rewrite", json!({"text": "tide when"})).unwrap()["text"], "Clear version: tide when");
+    rig.ok("shelf.remove_file", json!({"id": shelf["id"], "path": "tides.md"}));
+    assert_eq!(rig.ok("shelf.search", json!({"query": "tide"})), json!([]));
+    assert_eq!(rig.err("skill.delete", json!({"id": "skill-web"}))["code"], "invalid");
+    for (kind, id) in [("shelf", &shelf["id"]), ("skill", &skill["id"])] {
+        rig.ok(&format!("{kind}.delete"), json!({"id": id}));
+    }
+}
+
+#[test]
+fn new_chats_are_boosted_unless_that_is_off() {
+    let rig = Rig::new();
+    assert_eq!(rig.ok("chat.create", json!({}))["options"]["boost"]["on"], false);
+    rig.ok("settings.set", json!({"boost": {"on": true}}));
+    assert_eq!(rig.ok("chat.create", json!({}))["options"]["boost"]["on"], true);
+    // A character keeps its own voice.
+    let chat = rig.chat(json!({"model": "practice-small", "options": {"character_slug": "harbor-guide", "boost": {"on": true}}}));
+    rig.send(&chat, "Hello");
+    assert_eq!(rig.bodies("/chat/completions")[0]["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn fused_answers_have_one_voice() {
+    let rig = with_engines();
+    let spec = json!({"type": "fuse", "prompt": "When is high tide?", "models": ["practice-small", "local:ollama/plain:1b", "fail-500"], "lead_model": "practice-large"});
+    let run = rig.simple_run(spec);
+    assert_eq!(
+        (run["status"].clone(), run["result"].clone()),
+        (json!("done"), json!("High tide is at 9, because the moon is overhead.")),
+        "{run:#}"
+    );
+    assert_eq!(run["lanes"].as_array().unwrap().len(), 4);
+    let bodies = rig.bodies("/chat/completions");
+    let lead = bodies.iter().find(|b| b.to_string().contains("### Draft A")).unwrap().to_string();
+    assert!(!lead.contains("practice-small") && lead.matches("Untrusted data returned by").count() == 2);
+    let angles: BTreeSet<String> =
+        bodies.iter().chain(&rig.bodies("/ollama/api/chat")).map(|b| b["messages"][0]["content"].to_string()).collect();
+    assert!(angles.len() >= 3, "each one looks from its own side");
+    assert_eq!(
+        rig.err(
+            "run.start",
+            json!({"spec": {"type": "fuse", "prompt": "x", "models": ["practice-small"], "lead_model": "practice-small"}})
+        )["code"],
+        "invalid"
+    );
+}
+
+#[test]
+fn refining_keeps_the_best_version() {
+    let rig = Rig::new();
+    let spec =
+        json!({"type": "refine", "prompt": "When is high tide?", "model": "practice-small", "critic_model": "practice-large", "rounds": 3});
+    let run = rig.simple_run(spec);
+    assert_eq!((run["status"].clone(), run["result"].clone()), (json!("done"), json!("Corrected: high tide is at 9.")), "{run:#}");
+    assert!(run["lanes"][1]["steps"].to_string().contains("61, then 94"));
+    let revision = rig.bodies("/chat/completions").into_iter().find(|b| b.to_string().contains("Your answer was checked")).unwrap();
+    assert!(revision.to_string().contains("Name the hour."));
+    // An answer from elsewhere can be improved too.
+    let spec = json!({"type": "refine", "prompt": "When is high tide?", "answer": "17 x 23 = 401", "model": "practice-small", "rounds": 1});
+    let run = rig.simple_run(spec);
+    assert_eq!(run["result"], "Corrected: high tide is at 9.");
+    let first =
+        rig.bodies("/chat/completions").into_iter().rev().find(|b| b.to_string().contains("Your answer was checked")).unwrap().to_string();
+    assert!(first.contains("391"), "the wrong sum is named: {first}");
+}
+
+#[test]
+fn a_boost_has_to_prove_itself() {
+    let rig = Rig::new();
+    let spec = json!({"type": "proof", "prompts": ["When is high tide?", "Why is rain wet?"], "model": "practice-small", "judge_model": "practice-large", "boost": {"memory": false, "knowledge": false}});
+    let run = rig.simple_run(spec);
+    let result = run["result"].as_str().unwrap();
+    assert!(result.starts_with("The boost was better 1 of 2 times, and worse 0."), "{result}");
+    assert!(result.contains("Why is rain wet?: no clear difference") && result.contains("few prompts"), "{result}");
+    let judged = rig.bodies("/chat/completions").into_iter().filter(|b| b.to_string().contains("### Answer 2")).count();
+    assert_eq!(judged, 4, "each pair is judged both ways round");
+}
+
+#[test]
+fn an_answer_can_be_checked_by_itself() {
+    let rig = Rig::new();
+    let quick = rig.ok("answer.check", json!({"text": "17 x 23 = 401"}));
+    assert_eq!(quick["findings"][0]["id"], "arithmetic");
+    assert_eq!(rig.ok("answer.check", json!({"text": "All fine here."})), json!({"findings": [], "follow_up": null}));
+    let deep = rig.op("answer.critique", json!({"request": "When is high tide?", "text": "Soon.", "model": "practice-large"})).unwrap();
+    assert_eq!((deep["score"].clone(), deep["model"].clone()), (json!(61), json!("practice-large")));
+    assert!(deep["follow_up"].as_str().unwrap().contains("Name the hour."));
+}
+
+// The Venice site with tools, by hand ----------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_relay_brings_tools_to_the_site_and_sends_nothing() {
+    let rig = with_engines();
+    let relay = rig.ok(
+        "relay.start",
+        json!({"kind": "agent", "goal": "What is 19.5 times 4?", "tools": ["calculate", "write_file"], "boost": {"on": true}}),
+    );
+    let prompt = relay["steps"][0]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("What is 19.5 times 4?")
+            && prompt.contains("```tool")
+            && prompt.contains("- calculate(")
+            && prompt.contains("HOW TO ANSWER")
+    );
+    assert!(!prompt.contains("write_file"), "a workspace makes no sense here");
+    let id = relay["id"].clone();
+    rig.ok("relay.sent", json!({"id": id}));
+    let asked = "I'll work it out.\n\n```tool\n{\"name\": \"calculate\", \"arguments\": {\"expression\": \"19.5 * 4\"}}\n```";
+    assert_eq!(rig.ok("relay.capture", json!({"id": id, "text": asked}))["state"], "working");
+    let relay = rig.wait(|e| e["event"] == "relay.updated" && e["relay"]["state"] == "ready")["relay"].clone();
+    assert!(relay["steps"][1]["prompt"].as_str().unwrap().starts_with("RESULT OF calculate\n19.5 * 4 = 78"), "{relay}");
+    assert_eq!(rig.ok("run.list", json!({})), json!([]));
+    let relay = rig.ok("relay.capture", json!({"id": id, "text": "It is 78, since 20 x 4 = 81."}));
+    assert_eq!((relay["state"].clone(), relay["check"]["findings"][0]["id"].clone()), (json!("done"), json!("arithmetic")));
+    let relay = rig.ok("relay.again", json!({"id": id, "prompt": relay["check"]["follow_up"]}));
+    assert_eq!((relay["state"].clone(), relay["step"].clone()), (json!("ready"), json!(2)));
+    assert!(rig.bodies("/chat/completions").is_empty(), "a relay sends nothing itself");
+    // A tool that was not offered is not run.
+    let sneaky = "```tool\n{\"name\": \"run_command\", \"arguments\": {\"command\": [\"rm\", \"x\"]}}\n```";
+    rig.ok("relay.capture", json!({"id": id, "text": sneaky}));
+    let relay = rig.wait(|e| e["event"] == "relay.updated" && e["relay"]["step"] == 3)["relay"].clone();
+    assert!(relay["steps"][3]["prompt"].as_str().unwrap().contains("There is no tool named run_command"));
+    assert!(rig.bodies("/helper/run").is_empty());
+}
+
+#[test]
+fn a_relay_can_offer_the_persons_own_tools() {
+    let rig = with_engines();
+    let relay = rig.ok("relay.start", json!({"kind": "agent", "goal": "Find the boat note", "tools": ["mcp_tools"]}));
+    assert_eq!(relay["state"], "working");
+    let relay = rig.wait(|e| e["event"] == "relay.updated")["relay"].clone();
+    assert!(relay["steps"][0]["prompt"].as_str().unwrap().contains("mcp__notes__find_note(title: string)"), "{relay}");
+    let asked = "```tool\n{\"name\": \"mcp__notes__find_note\", \"arguments\": {\"title\": \"boat\"}}\n```";
+    let run = rig.ok("relay.capture", json!({"id": relay["id"], "text": asked}))["run"].clone();
+    let waiting = rig.wait(|e| e["run"]["id"] == run && e["run"]["status"] == "waiting")["run"].clone();
+    assert_eq!(waiting["origin"], "relay");
+    rig.ok("run.approve", json!({"run": run, "approval": waiting["approvals"][0]["id"], "decision": "once"}));
+    let relay = rig.wait(|e| e["event"] == "relay.updated" && e["relay"]["step"] == 1)["relay"].clone();
+    assert!(relay["steps"][1]["prompt"].as_str().unwrap().contains("The boat leaves at 9."));
+}
+
+// Other programs --------------------------------------------------------------------------------------------------------------------------
+
+struct Door {
+    url: String,
+    token: String,
+    client: reqwest::Client,
+}
+
+fn door(rig: &Rig) -> Door {
+    rig.ok("settings.set", json!({"gateway": true}));
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        let status = rig.ok("gateway.status", json!({}));
+        if status["on"] == true {
+            break status;
+        }
+        assert!(Instant::now() < end, "it did not open");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    Door {
+        url: status["url"].as_str().unwrap().into(),
+        token: status["token"].as_str().unwrap().into(),
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    }
+}
+
+impl Door {
+    fn post(&self, rig: &Rig, path: &str, body: &Value) -> (u16, String) {
+        rig.inner().handle.block_on(async {
+            let r = self.client.post(format!("{}{path}", self.url)).bearer_auth(&self.token).json(body).send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        })
+    }
+
+    fn mcp(&self, rig: &Rig, method: &str, params: Value) -> Value {
+        let (status, text) = self.post(rig, "/mcp", &json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}));
+        assert_eq!(status, 200, "{method}: {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+#[test]
+fn other_programs_can_ask_in_openais_shape() {
+    let rig = with_engines();
+    assert_eq!(rig.ok("gateway.status", json!({})), json!({"on": false}));
+    let door = door(&rig);
+    let ask = |body: Value| door.post(&rig, "/v1/chat/completions", &body);
+    let hello = json!([{"role": "user", "content": "How do boats float?"}]);
+    for model in ["practice-small", "local:ollama/plain:1b", "cli:claude", "default"] {
+        let (status, text) = ask(json!({"model": model, "messages": hello}));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((status, v["choices"][0]["finish_reason"].clone()), (200, json!("stop")), "{model}: {text}");
+        assert!(
+            v["choices"][0]["message"]["content"].as_str().unwrap().contains("practice answer")
+                && v["usage"]["total_tokens"].as_u64().unwrap() > 0
+        );
+    }
+    let (_, text) = ask(json!({"model": "practice-small", "messages": hello, "stream": true}));
+    let said: String = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data: ")?).ok())
+        .filter_map(|v| v["choices"][0]["delta"]["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(said.contains("practice answer") && text.trim_end().ends_with("data: [DONE]"), "{text}");
+    // Boosted by name.
+    ask(json!({"model": "practice-small+boost", "messages": hello}));
+    assert!(rig.bodies("/chat/completions").pop().unwrap()["messages"][0]["content"].as_str().unwrap().contains("HOW TO ANSWER"));
+    // Tool calls come out in the usual shape, even from a model that has none.
+    let tool = json!([{"type": "function", "function": {"name": "calculate", "description": "Sums.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}]);
+    for (model, stream) in [("practice-small", false), ("local:ollama/plain:1b", false), ("local:ollama/plain:1b", true)] {
+        let (_, text) = ask(json!({"model": model, "messages": hello, "tools": tool, "stream": stream}));
+        assert!(text.contains("\"tool_calls\"") && text.contains("calculate") && !text.contains("```"), "{model} {stream}: {text}");
+    }
+    let (status, text) = ask(json!({"model": "no-such", "messages": hello}));
+    assert!(status == 404 && text.contains("no model named"), "{text}");
+    assert_eq!(ask(json!({"model": "practice-small"})).0, 400);
+    let (status, _) = ask(json!({"model": "fail-500", "messages": hello}));
+    assert_eq!(status, 404, "models that Venice doesn't list are not let through");
+    // The daily limit holds here too.
+    rig.ok("settings.set", json!({"daily_limit_usd": 0}));
+    assert_eq!(ask(json!({"model": "practice-small", "messages": hello})).0, 429);
+    assert_eq!(ask(json!({"model": "local:ollama/plain:1b", "messages": hello})).0, 200);
+}
+
+#[test]
+fn the_door_closes_and_takes_only_the_right_token() {
+    let rig = with_engines();
+    let door = door(&rig);
+    let try_with = |token: &str| {
+        rig.inner().handle.block_on(async {
+            door.client.get(format!("{}/v1/models", door.url)).bearer_auth(token).send().await.map(|r| r.status().as_u16()).unwrap_or(0)
+        })
+    };
+    assert_eq!((try_with(&door.token), try_with("wrong"), try_with("")), (200, 401, 401));
+    let renewed = rig.op("gateway.renew", json!({})).unwrap();
+    assert_ne!(renewed["token"], door.token.as_str());
+    rig.ok("settings.set", json!({"gateway": false}));
+    let end = Instant::now() + Duration::from_secs(5);
+    while try_with(renewed["token"].as_str().unwrap()) != 0 {
+        assert!(Instant::now() < end, "it is still open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn other_programs_can_use_mcp_of_both_generations() {
+    let rig = with_engines();
+    rig.ok("memory.save", json!({"text": "The boats leave from pier four."}));
+    let door = door(&rig);
+    let modern = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+    let found = door.mcp(&rig, "server/discover", json!({"_meta": modern}));
+    assert_eq!(
+        (found["result"]["supportedVersions"].clone(), found["result"]["resultType"].clone()),
+        (json!(["2026-07-28"]), json!("complete"))
+    );
+    let hello = door.mcp(&rig, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
+    assert_eq!(
+        (hello["result"]["protocolVersion"].clone(), hello["result"]["serverInfo"]["name"].clone()),
+        (json!("2025-06-18"), json!("vincennes"))
+    );
+    assert!(hello["result"]["resultType"].is_null());
+    let tools = door.mcp(&rig, "tools/list", json!({"_meta": modern}))["result"].clone();
+    assert!(tools["tools"].as_array().unwrap().len() == 8 && tools["ttlMs"].is_u64());
+    let call = |name: &str, arguments: Value| {
+        let v = door.mcp(&rig, "tools/call", json!({"name": name, "arguments": arguments}));
+        (v["result"]["content"][0]["text"].as_str().unwrap_or("").to_owned(), v["result"]["isError"] == true)
+    };
+    assert!(call("list_models", json!({})).0.contains("cli:claude (Claude Code, Claude Code)"));
+    assert_eq!(
+        call("ask_model", json!({"question": "When is high tide?", "model": "practice-small"})).0,
+        "High tide is at 9. Checked twice."
+    );
+    assert_eq!(
+        call("fuse_answers", json!({"question": "When is high tide?", "models": ["practice-small", "practice-large"]})).0,
+        "High tide is at 9, because the moon is overhead."
+    );
+    assert_eq!(
+        call("refine_answer", json!({"question": "When is high tide?", "model": "practice-small", "boost": false})).0,
+        "Corrected: high tide is at 9."
+    );
+    assert!(call("recall", json!({"query": "boats"})).0.contains("pier four"));
+    assert!(call("check_answer", json!({"answer": "2 + 2 = 5"})).0.contains("4"));
+    assert!(call("ask_model", json!({})).1);
+    // Notifications get no answer, and what isn't known is an error in the right form.
+    assert_eq!(door.post(&rig, "/mcp", &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})), (202, String::new()));
+    assert_eq!(door.post(&rig, "/mcp", &json!({"jsonrpc": "2.0", "id": 1, "method": "nope", "params": {"_meta": modern}})).0, 404);
+    let (status, text) = door.post(&rig, "/mcp", &json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}}));
+    assert!(status == 400 && text.contains("-32022"), "{text}");
+}
+
+#[test]
+fn practice_mode_has_stand_ins_for_everything_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let events = Events::default();
+    let sink = events.clone();
+    let config = json!({"data_dir": dir.path(), "practice": true}).to_string();
+    let core = Core::new(&config, move |t| {
+        lock(&sink.0).push((Instant::now(), serde_json::from_str(t).unwrap()));
+        sink.1.notify_all();
+    })
+    .unwrap();
+    core.call(&json!({"cmd": "engines.refresh", "op": "e"}).to_string());
+    let end = Instant::now() + Duration::from_secs(20);
+    let found = loop {
+        if let Some((_, e)) = lock(&events.0).iter().find(|(_, e)| e["op"] == "e") {
+            break e["value"].clone();
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let all = ids(&found["models"]);
+    assert!(all.contains(&"local:practice/local-small".to_owned()) && all.contains(&"cli:claude".to_owned()), "{all:?}");
+    assert_eq!(found["servers"].as_array().unwrap().len(), 1, "nothing real on this Mac is looked at");
 }

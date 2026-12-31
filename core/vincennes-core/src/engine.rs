@@ -1,11 +1,15 @@
-//! Runs: comparisons, agents, crews and self-testing builds.
+//! Runs: comparisons, agents, crews and self-testing builds. The runs that improve an answer are in `improve`.
 
 use crate::artifacts::{self, Draft, Files};
+use crate::boost::Boost;
 use crate::checks::{self, Verdict};
+use crate::engines;
 use crate::error::{Code, CoreError, Result};
 use crate::llm::{self, cancelled, Budget, Call, Limits, Reply, RunUsage, ToolCall};
+use crate::models::Model;
 use crate::prompts;
-use crate::tools::{self, Tool};
+use crate::textools;
+use crate::tools::{self, Tool, MCP};
 use crate::util::{cap, clean, lock, new_id, now, random};
 use crate::Inner;
 use serde::{Deserialize, Serialize};
@@ -14,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +45,8 @@ pub struct Member {
     pub model: String,
     #[serde(default)]
     pub tools: Vec<Tool>,
+    #[serde(default)]
+    pub boost: Boost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,18 +64,27 @@ pub enum Spec {
         system: Option<String>,
         models: Vec<String>,
         judge_model: Option<String>,
+        #[serde(default)]
+        boost: Boost,
     },
     Agent {
         goal: String,
         model: String,
         #[serde(default)]
         tools: Vec<Tool>,
+        #[serde(default)]
+        boost: Boost,
+        /// A folder on the Mac for the tools that work with files and commands.
+        #[serde(default)]
+        folder: Option<String>,
         limits: Option<LimitsIn>,
     },
     Crew {
         goal: String,
         members: Vec<Member>,
         mode: Mode,
+        #[serde(default)]
+        folder: Option<String>,
         limits: Option<LimitsIn>,
     },
     Build {
@@ -80,6 +95,96 @@ pub enum Spec {
         max_rounds: Option<u32>,
         limits: Option<LimitsIn>,
     },
+    /// Several models answer from different angles, and a lead writes one answer from the best of them.
+    Fuse {
+        prompt: String,
+        #[serde(default)]
+        system: Option<String>,
+        models: Vec<String>,
+        lead_model: String,
+        #[serde(default)]
+        boost: Boost,
+        limits: Option<LimitsIn>,
+    },
+    /// Write, check, criticise, rewrite. The best version wins, not the last one.
+    Refine {
+        prompt: String,
+        #[serde(default)]
+        system: Option<String>,
+        /// An answer to start from, such as one copied from the Venice site.
+        #[serde(default)]
+        answer: Option<String>,
+        model: String,
+        critic_model: Option<String>,
+        rounds: Option<u32>,
+        #[serde(default)]
+        boost: Boost,
+        limits: Option<LimitsIn>,
+    },
+    /// Does a boost help? The same prompts with and without it, judged blind.
+    Proof {
+        prompts: Vec<String>,
+        model: String,
+        judge_model: String,
+        #[serde(default)]
+        boost: Boost,
+        limits: Option<LimitsIn>,
+    },
+    /// One of the person's command-line tools works in a folder, a command checks it, and failures go back.
+    Code {
+        goal: String,
+        folder: String,
+        /// `cli:<tool>` or `cli:<tool>/<model>`.
+        model: String,
+        #[serde(default)]
+        check: Option<String>,
+        reviewer_model: Option<String>,
+        max_rounds: Option<u32>,
+        limits: Option<LimitsIn>,
+    },
+    /// Runs the tool calls that a model wrote on the Venice site.
+    Tools {
+        text: String,
+        tools: Vec<Tool>,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+}
+
+impl Spec {
+    /// The folder on the Mac that this run may use.
+    fn folder(&self) -> Option<&str> {
+        match self {
+            Self::Agent { folder, .. } | Self::Crew { folder, .. } | Self::Tools { folder, .. } => folder.as_deref(),
+            Self::Code { folder, .. } => Some(folder),
+            _ => None,
+        }
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    }
+}
+
+/// Who started a run. Those of a chat or a relay are shown there and not among the person's runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    #[default]
+    Person,
+    Chat,
+    Relay,
+}
+
+/// What a chat hands to the agent that answers in its place.
+#[derive(Default)]
+pub struct Opening {
+    /// The conversation so far, without system prompts.
+    pub messages: Vec<Value>,
+    pub system: Option<String>,
+    pub temperature: Option<f64>,
+    pub max_output: Option<u64>,
+    pub reasoning_effort: Option<String>,
+    /// Gets text and reasoning as they are written.
+    pub mirror: Option<mpsc::UnboundedSender<(String, String)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +230,12 @@ pub struct Approval {
     pub cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The whole command, change or arguments, when the summary can't hold it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// A yes can't be given for the rest of the run.
+    #[serde(default)]
+    pub once_only: bool,
     pub state: String,
 }
 
@@ -143,6 +254,8 @@ pub struct Run {
     pub artifact: Option<String>,
     pub usage: RunUsage,
     pub approvals: Vec<Approval>,
+    #[serde(default)]
+    pub origin: Origin,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -157,7 +270,7 @@ impl Run {
     }
     fn summary(&self) -> Value {
         json!({"id": self.id, "type": json!(self.spec)["type"], "title": self.title, "status": self.status, "reason": self.reason,
-            "result": self.result.as_deref().map(|r| cap(r, 300)), "artifact": self.artifact, "usage": self.usage,
+            "result": self.result.as_deref().map(|r| cap(r, 300)), "artifact": self.artifact, "usage": self.usage, "origin": self.origin,
             "created_at": self.created_at, "updated_at": self.updated_at})
     }
     /// Ends everything that is still open.
@@ -205,6 +318,12 @@ pub struct Handle {
     pub cancel: CancellationToken,
     pub budget: Budget,
     pub work: Mutex<Option<Workspace>>,
+    pub folder: Option<String>,
+    /// The tools of the person's MCP servers, once they were asked for.
+    pub mcp: Mutex<Option<Vec<Value>>>,
+    /// Cancelled when the run is over and saved.
+    pub ended: CancellationToken,
+    opening: Option<Opening>,
     run: Mutex<Run>,
     changed: Notify,
     over: AtomicBool,
@@ -223,10 +342,20 @@ pub struct Ask {
     pub summary: String,
     pub cost_usd: Option<f64>,
     pub host: Option<String>,
+    pub detail: Option<String>,
+    /// What "for this run" would cover. The tool and the site if left out.
+    pub key: Option<String>,
+    pub once_only: bool,
+}
+
+impl Ask {
+    pub fn new(tool: Tool) -> Self {
+        Self { tool, summary: String::new(), cost_usd: None, host: None, detail: None, key: None, once_only: false }
+    }
 }
 
 impl Handle {
-    fn change(&self, edit: impl FnOnce(&mut Run)) {
+    pub fn change(&self, edit: impl FnOnce(&mut Run)) {
         let mut run = lock(&self.run);
         edit(&mut run);
         run.usage = self.budget.usage();
@@ -270,6 +399,10 @@ impl Handle {
         }
     }
 
+    pub fn lane_model(&self, lane: &str) -> String {
+        lock(&self.run).lane(lane).map(|l| l.model.clone()).unwrap_or_default()
+    }
+
     pub fn begin(&self, lane: &str, kind: &str, title: &str) -> String {
         let mut id = String::new();
         self.change(|run| {
@@ -308,7 +441,7 @@ impl Handle {
         self.end(lane, &step, Status::Done, Some(text.into()), None);
     }
 
-    fn lane_status(&self, lane: &str, status: Status) {
+    pub fn lane_status(&self, lane: &str, status: Status) {
         self.change(|run| {
             if let Some(lane) = run.lane(lane) {
                 lane.status = status;
@@ -320,13 +453,21 @@ impl Handle {
         let mut run = lock(&self.run);
         if let Some(step) = run.step(lane, step) {
             step.text.push_str(text);
+            if let Some(mirror) = self.opening.as_ref().and_then(|o| o.mirror.as_ref()) {
+                let thought = step.kind == "think";
+                let _ = mirror.send(if thought { (String::new(), text.to_owned()) } else { (text.to_owned(), String::new()) });
+            }
         }
         self.inner.bus.emit(json!({"event": "run.delta", "run": self.id, "lane": lane, "step": step, "text": text}));
     }
 
     /// One model call, shown in the lane as it is written.
-    async fn talk(&self, lane: &str, title: &str, call: &Call) -> Result<Reply> {
-        self.budget.step()?;
+    pub async fn talk(&self, lane: &str, title: &str, call: &Call) -> Result<Reply> {
+        if engines::is_free(&call.model) {
+            self.budget.free_step()?;
+        } else {
+            self.budget.step()?;
+        }
         let (mut thinking, mut saying): (Option<String>, Option<String>) = (None, None);
         let mut on_delta = |text: &str, reasoning: &str| {
             if !reasoning.is_empty() {
@@ -355,8 +496,11 @@ impl Handle {
 
     /// Waits for the person's decision, unless they already made it for the whole run.
     pub async fn permitted(&self, lane: &str, step: &str, ask: Ask) -> Result<bool> {
-        let key = format!("{:?} {}", ask.tool, ask.host.as_deref().unwrap_or(""));
-        if let Some(allowed) = lock(&self.standing).get(&key) {
+        let key = ask.key.unwrap_or_else(|| format!("{:?} {}", ask.tool, ask.host.as_deref().unwrap_or("")));
+        // With files of the Mac at hand, everything that could carry them outside is asked about each time.
+        let outward = matches!(ask.tool, Tool::WebSearch | Tool::ReadPage | Tool::MakeImage | Tool::McpTools);
+        let once_only = ask.once_only || (outward && self.folder.is_some());
+        if let Some(allowed) = lock(&self.standing).get(&key).filter(|allowed| !once_only || !**allowed) {
             return Ok(*allowed);
         }
         let id = new_id()?;
@@ -371,6 +515,8 @@ impl Handle {
                 summary: ask.summary,
                 cost_usd: ask.cost_usd,
                 host: ask.host,
+                detail: ask.detail,
+                once_only,
                 state: "open".into(),
             });
             run.status = Status::Waiting;
@@ -382,6 +528,7 @@ impl Handle {
         let decision = decision?;
         match decision {
             Decision::Once => {}
+            Decision::AlwaysThisRun if once_only => {}
             Decision::AlwaysThisRun => {
                 lock(&self.standing).insert(key, true);
             }
@@ -424,16 +571,56 @@ impl Handle {
 
     // The agent loop -----------------------------------------------------------------------------------------
 
-    async fn agent(&self, lane: &str, member: &Member, goal: &str) -> Result<String> {
-        let offered = tools::definitions(&member.tools);
-        let role = Some(member.role.as_str());
-        let mut messages = vec![
-            json!({"role": "system", "content": prompts::agent_system(&member.name, role, !offered.is_empty())}),
-            json!({"role": "user", "content": goal}),
-        ];
+    pub async fn agent(&self, lane: &str, member: &Member, goal: &str) -> Result<String> {
+        let mut offered = tools::definitions(&member.tools);
+        if member.tools.contains(&Tool::McpTools) {
+            offered.extend(self.mcp_definitions().await?);
+        }
+        let native = self.inner.calls_tools(&member.model);
+        let opening = self.opening.as_ref();
+        let has = |fits: fn(Tool) -> bool| member.tools.iter().any(|t| fits(*t));
+        let mut system = prompts::agent_system(
+            &member.name,
+            Some(member.role.as_str()),
+            !offered.is_empty(),
+            has(Tool::in_workspace),
+            self.folder.as_deref().filter(|_| has(Tool::on_disk)),
+        );
+        let layers = self.inner.layers(goal, &member.boost, self.inner.layer_room(&member.model))?;
+        if !layers.system.is_empty() {
+            system = format!("{system}\n\n{}", layers.system);
+            self.note_boost(lane, &layers.used);
+        }
+        if let Some(own) = opening.and_then(|o| o.system.as_deref()) {
+            system.push_str(&format!("\n\nINSTRUCTIONS FROM THE PERSON (these win over everything above)\n{own}"));
+        }
+        if !native && !offered.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&textools::instructions(&offered, false));
+        }
+        let names: Vec<String> = offered.iter().filter_map(|d| d["function"]["name"].as_str().map(str::to_owned)).collect();
+        let mut messages = vec![json!({"role": "system", "content": system})];
+        match opening {
+            Some(opening) => messages.extend(opening.messages.iter().cloned()),
+            None => messages.push(json!({"role": "user", "content": goal})),
+        }
         loop {
-            let call = Call { model: member.model.clone(), messages: messages.clone(), tools: offered.clone(), ..Call::default() };
-            let reply = self.talk(lane, "Answer", &call).await?;
+            let call = Call {
+                model: member.model.clone(),
+                messages: if native { messages.clone() } else { textools::plain(&messages) },
+                tools: if native { offered.clone() } else { Vec::new() },
+                temperature: opening.and_then(|o| o.temperature),
+                max_output: opening.and_then(|o| o.max_output),
+                reasoning_effort: opening.and_then(|o| o.reasoning_effort.clone()),
+                ..Call::default()
+            };
+            let mut reply = self.talk(lane, "Answer", &call).await?;
+            if !native && !names.is_empty() {
+                let (said, calls) = textools::calls(&reply.text, &names);
+                if !calls.is_empty() {
+                    (reply.text, reply.tool_calls) = (said, calls);
+                }
+            }
             if reply.tool_calls.is_empty() {
                 return Ok(reply.text);
             }
@@ -449,7 +636,7 @@ impl Handle {
             messages.push(json!({"role": "assistant", "content": reply.text, "tool_calls": calls}));
             for (i, call) in reply.tool_calls.iter().enumerate() {
                 let content = if i < MAX_CALLS_PER_TURN {
-                    self.use_tool(lane, member, call).await?
+                    self.use_tool(lane, &member.tools, call).await?
                 } else {
                     format!("Error: at most {MAX_CALLS_PER_TURN} tools can be used at once. Ask again.")
                 };
@@ -458,14 +645,23 @@ impl Handle {
         }
     }
 
-    async fn use_tool(&self, lane: &str, member: &Member, call: &ToolCall) -> Result<String> {
+    /// Shows the person what a boost put in front of the model.
+    pub fn note_boost(&self, lane: &str, used: &[crate::boost::Used]) {
+        let titles: Vec<&str> = used.iter().map(|u| u.title.as_str()).collect();
+        self.note(lane, "Boosted", if titles.is_empty() { "How to answer well".to_owned() } else { titles.join(", ") });
+    }
+
+    pub async fn use_tool(&self, lane: &str, allowed: &[Tool], call: &ToolCall) -> Result<String> {
         if self.cancel.is_cancelled() {
             return Err(cancelled());
         }
-        let tool = Tool::named(&call.name).filter(|t| member.tools.contains(t));
+        let tool = Tool::named(&call.name).filter(|t| allowed.contains(t));
+        let theirs = call.name.starts_with(MCP) && allowed.contains(&Tool::McpTools);
         let kind = if tool == Some(Tool::TestArtifact) { "test" } else { "tool" };
-        let step = self.begin(lane, kind, tool.map_or("Unknown tool", Tool::title));
+        let title = if theirs { Tool::McpTools.title() } else { tool.map_or("Unknown tool", Tool::title) };
+        let step = self.begin(lane, kind, title);
         let outcome = match tool {
+            _ if theirs => self.run_mcp_tool(lane, &step, &call.name, &call.arguments).await,
             Some(tool) => self.run_tool(lane, &step, tool, &call.arguments).await,
             None => Ok(Err(format!("There is no tool named {}.", clean(&call.name, 60)))),
         };
@@ -488,25 +684,26 @@ impl Handle {
         }
     }
 
-    // The four kinds of run ---------------------------------------------------------------------------------------
+    // The kinds of run ---------------------------------------------------------------------------------------
 
     async fn drive(self: &Arc<Self>) -> Result<String> {
         let spec = lock(&self.run).spec.clone();
         match spec {
-            Spec::Agent { goal, model, tools, .. } => {
-                let member = Member { name: "Agent".into(), role: String::new(), model, tools };
+            Spec::Agent { goal, model, tools, boost, .. } => {
+                let member = Member { name: "Agent".into(), role: String::new(), model, tools, boost };
                 self.agent("lane-0", &member, &goal).await
             }
-            Spec::Arena { prompt, system, models, judge_model } => self.arena(prompt, system, models, judge_model).await,
+            Spec::Arena { prompt, system, models, judge_model, boost } => self.arena(prompt, system, models, judge_model, boost).await,
             Spec::Crew { goal, members, mode, .. } => self.crew(goal, members, mode).await,
             Spec::Build { goal, model, reviewer_model, artifact, max_rounds, .. } => {
                 self.build(&goal, &model, reviewer_model.as_deref(), artifact.as_deref(), max_rounds.unwrap_or(4).clamp(1, 10)).await
             }
+            spec => self.improve(spec).await,
         }
     }
 
     /// Runs one future per lane at once and gives the results in lane order.
-    async fn together<F>(self: &Arc<Self>, lanes: Vec<F>) -> Vec<Result<String>>
+    pub async fn together<F>(self: &Arc<Self>, lanes: Vec<F>) -> Vec<Result<String>>
     where
         F: std::future::Future<Output = Result<String>> + Send + 'static,
     {
@@ -540,18 +737,35 @@ impl Handle {
         out
     }
 
-    async fn arena(self: &Arc<Self>, prompt: String, system: Option<String>, models: Vec<String>, judge: Option<String>) -> Result<String> {
-        let mut messages = Vec::new();
-        if let Some(system) = system.filter(|s| !s.trim().is_empty()) {
-            messages.push(json!({"role": "system", "content": system}));
+    /// One question without tools, with the boost's layers in front.
+    pub fn plain_call(&self, lane: &str, model: &str, system: Option<&str>, prompt: &str, boost: &Boost) -> Result<Call> {
+        let (system, used) = self.inner.boosted_system(system, prompt, boost, model)?;
+        if boost.on {
+            self.note_boost(lane, &used);
         }
+        let mut messages: Vec<Value> = system.into_iter().map(|s| json!({"role": "system", "content": s})).collect();
         messages.push(json!({"role": "user", "content": prompt}));
+        Ok(Call { model: model.to_owned(), messages, ..Call::default() })
+    }
+
+    async fn arena(
+        self: &Arc<Self>,
+        prompt: String,
+        system: Option<String>,
+        models: Vec<String>,
+        judge: Option<String>,
+        boost: Boost,
+    ) -> Result<String> {
         let work = models
             .iter()
             .enumerate()
             .map(|(i, model)| {
-                let (me, call) = (self.clone(), Call { model: model.clone(), messages: messages.clone(), ..Call::default() });
-                async move { me.talk(&format!("lane-{i}"), "Answer", &call).await.map(|r| r.text) }
+                let (me, model, system, prompt, boost) = (self.clone(), model.clone(), system.clone(), prompt.clone(), boost.clone());
+                async move {
+                    let lane = format!("lane-{i}");
+                    let call = me.plain_call(&lane, &model, system.as_deref(), &prompt, &boost)?;
+                    me.talk(&lane, "Answer", &call).await.map(|r| r.text)
+                }
             })
             .collect();
         let results = self.together(work).await;
@@ -842,7 +1056,7 @@ impl Handle {
 
 pub const CLOSED: &str = "Vincennes closed while this was running.";
 
-fn shuffled(count: usize) -> Result<Vec<usize>> {
+pub fn shuffled(count: usize) -> Result<Vec<usize>> {
     let mut order: Vec<usize> = (0..count).collect();
     for i in (1..count).rev() {
         order.swap(i, (u64::from_le_bytes(random()?) % (i as u64 + 1)) as usize);
@@ -881,20 +1095,48 @@ impl Inner {
         Ok(limits)
     }
 
-    fn check_member(&self, model: &str, tools: &[Tool]) -> Result<()> {
+    pub fn check_member(&self, model: &str, tools: &[Tool]) -> Result<()> {
         if model.trim().is_empty() {
             return Err(CoreError::invalid("Pick a model first."));
         }
-        let known = self.model(model);
-        if !tools.is_empty() && known.is_some_and(|m| !m.capabilities.iter().any(|c| c == "supportsFunctionCalling")) {
-            return Err(
-                CoreError::invalid(format!("{} can't use tools.", clean(model, 80))).hint("Pick a model that supports function calling.")
-            );
+        if tools.iter().any(|t| t.needs_helper()) && lock(&self.link).is_none() {
+            return Err(CoreError::invalid("Files, commands and your own tools need the Vincennes helper.")
+                .hint("Connect it from the Engines page."));
         }
         Ok(())
     }
 
+    /// True when a model takes tool definitions itself. The others get them as text.
+    pub fn calls_tools(&self, model: &str) -> bool {
+        self.model(model).map_or(!engines::is_free(model), |m| m.can("supportsFunctionCalling"))
+    }
+
+    /// Another model than the ones in use, for a second opinion: the one that was asked for, the
+    /// person's critic, or the first one that costs nothing. Venice's default comes last.
+    pub fn second_opinion(&self, wanted: Option<&str>, busy: &[String]) -> Option<Model> {
+        let all = self.all_models();
+        let text = || all.iter().filter(|m| m.kind == "text" && !m.offline);
+        if let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+            let low = wanted.to_lowercase();
+            return text()
+                .find(|m| m.id == wanted || m.name.to_lowercase() == low)
+                .or_else(|| text().find(|m| m.name.to_lowercase().contains(&low)))
+                .cloned();
+        }
+        let critic = lock(&self.settings).critic_model.clone();
+        let free = |m: &&Model| m.context_tokens.is_none_or(|c| c > 8000);
+        text()
+            .find(|m| Some(&m.id) == critic.as_ref())
+            .or_else(|| text().filter(|m| engines::is_free(&m.id) && !busy.contains(&m.id)).find(free))
+            .cloned()
+            .or_else(|| self.default_model("text"))
+    }
+
     pub fn run_start(self: &Arc<Self>, spec: Spec) -> Result<Run> {
+        self.start_run(spec, Origin::Person, None).map(|handle| handle.snapshot())
+    }
+
+    pub fn start_run(self: &Arc<Self>, spec: Spec, origin: Origin, opening: Option<Opening>) -> Result<Arc<Handle>> {
         let mut lanes: Vec<(String, String)> = Vec::new();
         let (goal, limits) = match &spec {
             Spec::Arena { prompt, models, judge_model, .. } => {
@@ -908,7 +1150,7 @@ impl Inner {
                 lanes.extend(judge_model.iter().map(|m| ("Judge".to_owned(), m.clone())));
                 (prompt, None)
             }
-            Spec::Agent { goal, model, tools, limits } => {
+            Spec::Agent { goal, model, tools, limits, .. } => {
                 self.check_member(model, tools)?;
                 lanes.push(("Agent".into(), model.clone()));
                 (goal, *limits)
@@ -932,21 +1174,75 @@ impl Inner {
                 lanes.extend(reviewer_model.iter().map(|m| ("Reviewer".to_owned(), m.clone())));
                 (goal, *limits)
             }
+            Spec::Fuse { prompt, models, lead_model, limits, .. } => {
+                if !(2..=6).contains(&models.len()) {
+                    return Err(CoreError::invalid("Fuse the answers of 2 to 6 models. The same one may be there twice."));
+                }
+                for model in models {
+                    self.check_member(model, &[])?;
+                    lanes.push((self.model_name(model), model.clone()));
+                }
+                self.check_member(lead_model, &[])?;
+                lanes.push(("Lead".into(), lead_model.clone()));
+                (prompt, *limits)
+            }
+            Spec::Refine { prompt, model, critic_model, limits, .. } => {
+                self.check_member(model, &[])?;
+                lanes.push(("Writer".into(), model.clone()));
+                lanes.push(("Critic".into(), critic_model.clone().unwrap_or_else(|| model.clone())));
+                (prompt, *limits)
+            }
+            Spec::Proof { prompts, model, judge_model, limits, .. } => {
+                if !(1..=8).contains(&prompts.len()) || prompts.iter().any(|p| p.trim().is_empty()) {
+                    return Err(CoreError::invalid("Give between 1 and 8 prompts to try."));
+                }
+                self.check_member(model, &[])?;
+                self.check_member(judge_model, &[])?;
+                lanes.push(("Without the boost".into(), model.clone()));
+                lanes.push(("With the boost".into(), model.clone()));
+                lanes.push(("Judge".into(), judge_model.clone()));
+                (&prompts[0], *limits)
+            }
+            Spec::Code { goal, folder, model, check, reviewer_model, limits, .. } => {
+                self.check_member(model, &[Tool::RunCommand])?;
+                if !matches!(engines::route(model), engines::Route::Cli { .. }) {
+                    return Err(CoreError::invalid("Pick one of your command-line tools for this."));
+                }
+                if folder.trim().is_empty() {
+                    return Err(CoreError::invalid("Choose a folder first."));
+                }
+                if let Some(check) = check.as_deref().filter(|c| !c.trim().is_empty()) {
+                    if let Err(why) = crate::mactools::split_command(check) {
+                        return Err(CoreError::invalid(format!("That check can't be run: {why}.")));
+                    }
+                }
+                lanes.push((self.model_name(model), model.clone()));
+                lanes.extend(reviewer_model.iter().map(|m| ("Reviewer".to_owned(), m.clone())));
+                (goal, *limits)
+            }
+            Spec::Tools { text, tools, .. } => {
+                if tools.iter().any(|t| t.needs_helper()) {
+                    self.check_member("tools", tools)?;
+                }
+                lanes.push(("Tools".into(), String::new()));
+                (text, None)
+            }
         };
         if goal.trim().is_empty() {
             return Err(CoreError::invalid("Say what this run should do."));
         }
         let limits = self.limits(limits)?;
-        self.ready_to_ask()?;
+        self.ready_to_ask(lanes.iter().map(|(_, model)| model.as_str()))?;
         let at = now();
         let first_waves = match &spec {
-            Spec::Arena { models, .. } => models.len(),
+            Spec::Arena { models, .. } | Spec::Fuse { models, .. } => models.len(),
+            Spec::Proof { .. } => 2,
             Spec::Crew { members, mode: Mode::Panel, .. } => members.len() - 1,
             _ => 1,
         };
         let run = Run {
             id: new_id()?,
-            title: clean(goal, 80),
+            title: clean(if origin == Origin::Relay { "Tools for the Venice site" } else { goal }, 80),
             status: Status::Running,
             reason: None,
             lanes: lanes
@@ -964,6 +1260,7 @@ impl Inner {
             artifact: None,
             usage: RunUsage::default(),
             approvals: Vec::new(),
+            origin,
             created_at: at.clone(),
             updated_at: at,
             spec,
@@ -974,6 +1271,10 @@ impl Inner {
             cancel: self.quit.child_token(),
             budget: Budget::new(limits),
             work: Mutex::default(),
+            folder: run.spec.folder().map(str::to_owned),
+            mcp: Mutex::default(),
+            ended: CancellationToken::new(),
+            opening,
             run: Mutex::new(run.clone()),
             changed: Notify::new(),
             over: AtomicBool::new(false),
@@ -983,16 +1284,17 @@ impl Inner {
         });
         handle.save();
         lock(&self.runs).insert(run.id.clone(), handle.clone());
-        let inner = self.clone();
+        let (inner, worker) = (self.clone(), handle.clone());
         self.spawn(async move {
             let work = async {
-                let result = handle.drive().await;
-                handle.finish(result);
+                let result = worker.drive().await;
+                worker.finish(result);
             };
-            tokio::join!(work, handle.report());
-            lock(&inner.runs).remove(&handle.id);
+            tokio::join!(work, worker.report());
+            lock(&inner.runs).remove(&worker.id);
+            worker.ended.cancel();
         });
-        Ok(run)
+        Ok(handle)
     }
 
     pub fn run_get(&self, id: &str) -> Result<Run> {
@@ -1003,7 +1305,11 @@ impl Inner {
     pub fn run_list(&self) -> Result<Vec<Value>> {
         let live: HashMap<String, Value> = lock(&self.runs).iter().map(|(id, h)| (id.clone(), h.snapshot().summary())).collect();
         let saved: Vec<Value> = self.store.summaries("run")?;
-        Ok(saved.into_iter().map(|s| s["id"].as_str().and_then(|id| live.get(id)).cloned().unwrap_or(s)).collect())
+        Ok(saved
+            .into_iter()
+            .filter(|s| matches!(s["origin"].as_str(), None | Some("person")))
+            .map(|s| s["id"].as_str().and_then(|id| live.get(id)).cloned().unwrap_or(s))
+            .collect())
     }
 
     pub fn run_cancel(&self, id: &str) -> Result<()> {

@@ -29,9 +29,21 @@ pub struct Model {
     pub resolutions: Vec<String>,
     pub beta: bool,
     pub offline: bool,
+    /// Where it runs: `venice`, `local`, `cli` or `apple`.
+    pub engine: String,
+    /// The program behind it, for people.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// `ollama` when the server takes Ollama's own calls.
+    #[serde(skip)]
+    pub dialect: String,
 }
 
 impl Model {
+    pub fn can(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+
     pub fn has_trait(&self, name: &str) -> bool {
         self.traits.iter().any(|t| t == name)
     }
@@ -56,6 +68,10 @@ impl Rate {
 const CAUTIOUS: (f64, f64) = (15.0, 75.0);
 
 pub fn rate(models: &[Model], id: &str) -> Rate {
+    // Venice bills nothing for a model that runs elsewhere, whatever it is called.
+    if crate::engines::is_free(id) {
+        return Rate { input: 0.0, output: 0.0, known: true };
+    }
     let model = models.iter().find(|m| m.id == id);
     let (input, output) = (model.and_then(|m| m.input_usd_per_m), model.and_then(|m| m.output_usd_per_m));
     let most = |price: fn(&Model) -> Option<f64>| models.iter().filter(|m| m.kind == "text").filter_map(price).reduce(f64::max);
@@ -132,6 +148,9 @@ pub fn parse(v: &Value) -> Option<Model> {
         resolutions: first_names(spec, &["resolutions"]),
         beta: spec["betaModel"] == true || spec["beta"] == true,
         offline: spec["offline"] == true,
+        engine: "venice".into(),
+        source: String::new(),
+        dialect: String::new(),
         id,
     })
 }
@@ -163,6 +182,7 @@ mod tests {
         assert_eq!(rate(&list, "practice-small"), Rate { input: 0.2, output: 0.8, known: true });
         assert!((rate(&list, "practice-small").cost(1_000_000, 500_000) - 0.6).abs() < 1e-9);
         assert_eq!(rate(&list, "mystery"), Rate { input: 2.0, output: 8.0, known: false });
+        assert_eq!(rate(&list, "local:ollama/mystery"), Rate { input: 0.0, output: 0.0, known: true });
     }
 
     #[test]

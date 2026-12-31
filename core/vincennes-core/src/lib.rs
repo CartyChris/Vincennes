@@ -4,13 +4,23 @@
 //! docs/PROTOCOL.md.
 
 mod artifacts;
+mod boost;
+mod brain;
+mod calc;
 mod chats;
 mod checks;
 mod engine;
+mod engines;
 pub mod error;
 mod events;
+mod gateway;
+pub mod httpd;
+mod improve;
+mod inspect;
 pub mod labserve;
+pub mod link;
 mod llm;
+mod mactools;
 mod media;
 mod models;
 mod nav;
@@ -22,6 +32,7 @@ mod sse;
 mod store;
 #[cfg(test)]
 mod tests;
+mod textools;
 mod tools;
 mod transpile;
 mod util;
@@ -74,6 +85,18 @@ pub(crate) struct Inner {
     lab_patience: Duration,
     settings: Mutex<Settings>,
     models: Mutex<Vec<Model>>,
+    /// For servers on this Mac. Venice's client, which holds the key, never talks to them.
+    local: reqwest::Client,
+    /// Looks at these servers only, and not at the usual addresses. For tests and practice.
+    probe_only: Option<Vec<engines::Server>>,
+    engine_models: Mutex<Vec<Model>>,
+    apple: Mutex<engines::Apple>,
+    apple_waits: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<engines::Piece>>>,
+    link: Mutex<Option<link::Link>>,
+    /// Where the stand-in helper answers, in tests and in Practice mode.
+    helper_root: Option<String>,
+    gateway: Mutex<Option<gateway::GatewayInfo>>,
+    gateway_port: u16,
     chats: Mutex<HashMap<String, chats::Active>>,
     runs: Mutex<HashMap<String, Arc<engine::Handle>>>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
@@ -91,7 +114,8 @@ impl Inner {
     }
 
     fn model(&self, id: &str) -> Option<Model> {
-        lock(&self.models).iter().find(|m| m.id == id).cloned()
+        let known = lock(if engines::is_free(id) { &self.engine_models } else { &self.models });
+        known.iter().find(|m| m.id == id).cloned()
     }
 
     fn model_name(&self, id: &str) -> String {
@@ -107,11 +131,25 @@ impl Inner {
 
     fn pick_model(&self, wanted: Option<&str>) -> Result<String> {
         let chosen = wanted.map(str::to_owned).or_else(|| lock(&self.settings).default_model.clone());
-        chosen.or_else(|| self.default_model("text").map(|m| m.id)).ok_or_else(|| CoreError::invalid("Pick a model first."))
+        let chosen = chosen.or_else(|| {
+            // Without a key only a model on this Mac can answer.
+            let local = || self.all_models().into_iter().find(|m| engines::is_free(&m.id) && m.kind == "text").map(|m| m.id);
+            let venice = || self.default_model("text").map(|m| m.id);
+            if self.venice.has_key().unwrap_or(false) {
+                venice()
+            } else {
+                local().or_else(venice)
+            }
+        });
+        chosen.ok_or_else(|| CoreError::invalid("Pick a model first."))
     }
 
     /// Fails early, before anything is saved, when a model can't be asked at all.
-    fn ready_to_ask(&self) -> Result<()> {
+    fn ready_to_ask<'a>(&self, models: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        // Models on this Mac need neither Venice's key nor its budget.
+        if !models.into_iter().any(|m| !m.is_empty() && !engines::is_free(m)) {
+            return Ok(());
+        }
         if !self.venice.has_key()? {
             return Err(
                 CoreError::new(Code::NoKey, "Add your Venice API key first.").hint("Create one under Settings, API on Venice's site.")
@@ -241,7 +279,8 @@ impl Inner {
             message.error = Some(json!(CoreError::new(Code::Cancelled, "Vincennes closed before this answer was complete.")));
             self.store.save_message(&message)?;
         }
-        self.recover_runs()
+        self.recover_runs()?;
+        self.recover_relays()
     }
 }
 
@@ -291,6 +330,12 @@ impl Core {
             store.get("models")?.unwrap_or_default()
         };
 
+        // Practice mode looks at nothing real on this Mac.
+        let probe_only = mock.as_ref().map(|m| {
+            let root = m.base_url.trim_end_matches("/api/v1");
+            vec![engines::Server { id: "practice".into(), name: "Practice server".into(), url: format!("{root}/local/v1") }]
+        });
+        let helper_root = mock.as_ref().map(|m| format!("{}/helper", m.base_url.trim_end_matches("/api/v1")));
         let quit = CancellationToken::new();
         let mut inner = Inner {
             practice: config.practice,
@@ -305,6 +350,15 @@ impl Core {
             lab_waits: Mutex::default(),
             lab_patience: Duration::from_secs(60),
             models: Mutex::new(models),
+            local: engines::client()?,
+            probe_only,
+            engine_models: Mutex::default(),
+            apple: Mutex::default(),
+            apple_waits: Mutex::default(),
+            link: Mutex::new(helper_root.is_some().then(link::Link::practice)),
+            helper_root,
+            gateway: Mutex::default(),
+            gateway_port: gateway::PORT,
             chats: Mutex::default(),
             runs: Mutex::default(),
             jobs: Mutex::default(),
@@ -315,8 +369,13 @@ impl Core {
         };
         adjust(&mut inner);
         let core = Self { inner: Arc::new(inner), runtime: Some(runtime), _mock: mock };
+        core.inner.load_link()?;
         core.inner.drop_waiting_work()?;
         core.inner.resume_jobs()?;
+        if lock(&core.inner.settings).gateway {
+            let inner = core.inner.clone();
+            core.inner.spawn(async move { drop(inner.sync_gateway().await) });
+        }
         Ok(core)
     }
 
@@ -330,6 +389,17 @@ impl Core {
             Err(error) => json!({"ok": false, "error": error}),
         }
         .to_string()
+    }
+
+    /// Answers one MCP message, and nothing for a notification. Waits until it is done.
+    pub fn mcp(&self, message: &str, stop: &CancellationToken) -> Option<String> {
+        let message = serde_json::from_str::<Value>(message).ok().filter(Value::is_object);
+        let Some(message) = message else {
+            return Some(
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "That isn't one JSON-RPC message."}}).to_string(),
+            );
+        };
+        self.inner.handle.block_on(self.inner.mcp(&message, stop)).map(|v| v.to_string())
     }
 
     pub fn lab_fetch(&self, session: &str, path: &str) -> Result<LabResponse> {
@@ -452,7 +522,13 @@ fn dispatch(core: &Arc<Inner>, Request { cmd, args: a, op }: Request) -> Result<
             let new = settings.merged(a)?;
             store.set("settings", &new)?;
             *settings = new;
-            value(&*settings)
+            let answer = value(&*settings)?;
+            let changed = settings.gateway != lock(&core.gateway).is_some();
+            drop(settings);
+            if changed {
+                core.spawn(async move { drop(later.sync_gateway().await) });
+            }
+            Ok(answer)
         }
         "spend.today" => {
             let spent = store.spent_today()?;
@@ -466,8 +542,133 @@ fn dispatch(core: &Arc<Inner>, Request { cmd, args: a, op }: Request) -> Result<
         "models.refresh" => run_async(core, op, async move { later.refresh_models().await }),
         "models.list" => {
             let kind = args::<OfKind>(a)?.kind;
-            let models = lock(&core.models);
+            let models = core.all_models();
             value(models.iter().filter(|m| kind.as_ref().is_none_or(|k| m.kind == *k)).collect::<Vec<_>>())
+        }
+
+        // Local servers, command-line tools, Apple's model, other programs
+        "engines.refresh" => run_async(core, op, async move { later.refresh_engines().await }),
+        "engines.add_server" | "engines.remove_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                url: String,
+                #[serde(default)]
+                id: String,
+            }
+            let a: A = args(a)?;
+            let mut settings = lock(&core.settings);
+            let mut servers = settings.local_servers.clone();
+            if cmd == "engines.add_server" {
+                let server = engines::check_server(&a.name, &a.url)?;
+                servers.retain(|s| s.id != server.id);
+                servers.push(server);
+            } else {
+                servers.retain(|s| s.id != a.id);
+            }
+            let new = settings.merged(json!({"local_servers": servers}))?;
+            store.set("settings", &new)?;
+            *settings = new;
+            value(&*settings)
+        }
+        "apple.status" => {
+            *lock(&core.apple) = args(a)?;
+            Ok(json!({}))
+        }
+        "apple.piece" => {
+            #[derive(Deserialize)]
+            struct A {
+                request: String,
+                text: Option<String>,
+                #[serde(default)]
+                done: bool,
+                error: Option<String>,
+            }
+            let a: A = args(a)?;
+            let mut wanted = a.text.is_none_or(|t| core.apple_piece(&a.request, engines::Piece::Text(t)));
+            if a.done || a.error.is_some() {
+                wanted = core.apple_piece(&a.request, engines::Piece::Done(a.error));
+            }
+            Ok(json!({"wanted": wanted}))
+        }
+        "helper.link" => {
+            #[derive(Deserialize)]
+            struct A {
+                code: String,
+            }
+            let code = args::<A>(a)?.code;
+            run_async(core, op, async move { later.helper_link(&code).await })
+        }
+        "helper.unlink" => core.helper_unlink().map(done),
+        "helper.mcp" => run_async(core, op, async move {
+            let status = later.helper("/mcp/list", &json!({}), Some(Duration::from_secs(60))).await?;
+            Ok(json!({"servers": status["servers"], "tools": status["tools"]}))
+        }),
+        "gateway.status" => Ok(core.gateway_status()),
+        "gateway.renew" => run_async(core, op, async move { later.renew_gateway().await }),
+
+        // Boosts: skills, memory, documents, prompts
+        "skill.list" => value(core.skill_list()?),
+        "skill.save" => value(core.skill_save(args(a)?)?),
+        "skill.delete" => core.skill_delete(&args::<Id>(a)?.id).map(done),
+        "memory.list" => value(core.memory_list()?),
+        "memory.save" => value(core.memory_save(args(a)?)?),
+        "memory.delete" => store.delete_doc("memory", &args::<Id>(a)?.id).map(done),
+        "shelf.list" => value(core.shelf_list()?),
+        "shelf.save" => value(core.shelf_save(args(a)?)?),
+        "shelf.delete" => store.delete_doc("shelf", &args::<Id>(a)?.id).map(done),
+        "shelf.remove_file" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                path: String,
+            }
+            let a: A = args(a)?;
+            value(core.shelf_remove_file(&a.id, &a.path)?)
+        }
+        "shelf.search" => {
+            #[derive(Deserialize)]
+            struct A {
+                query: String,
+                #[serde(default)]
+                shelves: Vec<String>,
+            }
+            let a: A = args(a)?;
+            let found = core.look_up(&a.query, &a.shelves, 12_000)?;
+            Ok(found.iter().map(|p| json!({"shelf": p.shelf, "title": p.title, "path": p.path, "text": p.text})).collect())
+        }
+        "boost.compose" => {
+            #[derive(Deserialize)]
+            struct A {
+                text: String,
+                boost: Option<boost::Boost>,
+            }
+            let a: A = args(a)?;
+            let boost = a.boost.unwrap_or_else(|| lock(&core.settings).boost.clone());
+            core.compose(&a.text, &boost)
+        }
+        "boost.rewrite" => {
+            #[derive(Deserialize)]
+            struct A {
+                text: String,
+                model: Option<String>,
+            }
+            let a: A = args(a)?;
+            run_async(core, op, async move { later.rewrite(&a.text, a.model.as_deref()).await })
+        }
+        "answer.check" => Ok(core.quick_check(&args::<Text>(a)?.text)),
+        "answer.critique" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                request: String,
+                text: String,
+                model: Option<String>,
+            }
+            let a: A = args(a)?;
+            run_async(core, op, async move { later.critique(&a.request, &a.text, a.model.as_deref()).await })
         }
 
         // Chats
@@ -694,6 +895,15 @@ fn dispatch(core: &Arc<Inner>, Request { cmd, args: a, op }: Request) -> Result<
             }
             let a: A = args(a)?;
             value(core.relay_capture(&a.id, &a.text)?)
+        }
+        "relay.again" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                prompt: String,
+            }
+            let a: A = args(a)?;
+            value(core.relay_again(&a.id, &a.prompt)?)
         }
         "relay.tested" => {
             #[derive(Deserialize)]

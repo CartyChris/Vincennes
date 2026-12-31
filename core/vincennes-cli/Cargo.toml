@@ -1,0 +1,23 @@
+[package]
+name = "vincennes-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vincennes"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+vincennes-core = { path = "../vincennes-core" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -67,7 +67,7 @@ open dist/Vincennes.app
 
 ## Status
 
-This is an early version, 0.1.0.
+This is an early version, 0.2.0.
 
 Covered by automated tests:
 

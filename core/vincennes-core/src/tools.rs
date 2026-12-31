@@ -1,6 +1,11 @@
-//! What an agent may do. No tool touches the disk or runs a program on the Mac.
+//! What an agent may do.
+//!
+//! The tools in this file stay inside the app, apart from paid look-ups that ask first. Those that
+//! reach the Mac itself are in `mactools`: they need the helper, a folder that the person chose, and a
+//! yes for every command and change.
 
 use crate::artifacts::{self, check_files, check_path, Draft, Files};
+use crate::calc;
 use crate::engine::{Ask, Handle, Workspace};
 use crate::error::{Code, Result};
 use crate::llm;
@@ -28,9 +33,39 @@ pub enum Tool {
     ListFiles,
     TestArtifact,
     MakeImage,
+    Calculate,
+    Recall,
+    Remember,
+    LookUp,
+    AskModel,
+    ListDisk,
+    ReadDisk,
+    FindDisk,
+    WriteDisk,
+    EditDisk,
+    RunCommand,
+    /// Every tool of the MCP servers that the person set up in the helper.
+    McpTools,
 }
 
+/// The names of tools that come from MCP servers, `mcp__<server>__<tool>`.
+pub const MCP: &str = "mcp__";
+
 impl Tool {
+    /// Works in the folder the person chose.
+    pub fn on_disk(self) -> bool {
+        matches!(self, Self::ListDisk | Self::ReadDisk | Self::FindDisk | Self::WriteDisk | Self::EditDisk | Self::RunCommand)
+    }
+
+    pub fn needs_helper(self) -> bool {
+        self.on_disk() || self == Self::McpTools
+    }
+
+    /// Keeps files of its own for the length of a run.
+    pub fn in_workspace(self) -> bool {
+        matches!(self, Self::WriteFile | Self::ReadFile | Self::ListFiles | Self::TestArtifact)
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         serde_json::from_value(json!(name)).ok()
     }
@@ -44,6 +79,18 @@ impl Tool {
             Self::ListFiles => "Listing files",
             Self::TestArtifact => "Testing the artifact",
             Self::MakeImage => "Making an image",
+            Self::Calculate => "Working out a sum",
+            Self::Recall => "Looking in memory",
+            Self::Remember => "Remembering something",
+            Self::LookUp => "Looking in your documents",
+            Self::AskModel => "Asking another model",
+            Self::ListDisk => "Listing your folder",
+            Self::ReadDisk => "Reading a file on your Mac",
+            Self::FindDisk => "Searching your folder",
+            Self::WriteDisk => "Writing a file on your Mac",
+            Self::EditDisk => "Changing a file on your Mac",
+            Self::RunCommand => "Running a command",
+            Self::McpTools => "Using one of your tools",
         }
     }
 
@@ -74,6 +121,63 @@ impl Tool {
                 json!({"prompt": {"type": "string"}}),
                 &["prompt"],
             ),
+            Self::Calculate => (
+                "Work out an expression exactly. Use it for every sum that matters. Knows + - * / ^ %, brackets, sqrt, round(x, digits), min, max, sum, avg, ln, log, exp, sin, cos, tan, pi.",
+                json!({"expression": {"type": "string", "description": "For example round(1249.99 * 1.0825, 2)"}}),
+                &["expression"],
+            ),
+            Self::Recall => (
+                "Look up what is remembered about the person and their work.",
+                json!({"query": {"type": "string"}}),
+                &["query"],
+            ),
+            Self::Remember => (
+                "Propose one lasting fact to remember for later chats, in one sentence. The person is asked first.",
+                json!({"fact": {"type": "string"}}),
+                &["fact"],
+            ),
+            Self::LookUp => (
+                "Search the person's own reference documents and return the closest passages.",
+                json!({"query": {"type": "string", "description": "The words the passage is likely to hold."}}),
+                &["query"],
+            ),
+            Self::AskModel => (
+                "Ask another model one question and get its answer, for a second opinion or a check. It sees nothing but the question, so put everything it needs in it.",
+                json!({"question": {"type": "string"}, "model": {"type": "string", "description": "Its name. Leave it out to use the usual one."}}),
+                &["question"],
+            ),
+            Self::ListDisk => (
+                "List files and folders inside the person's chosen folder.",
+                json!({"path": {"type": "string", "description": "A folder inside it. Leave it out for the top."}}),
+                &[],
+            ),
+            Self::ReadDisk => (
+                "Read a text file inside the person's chosen folder. Lines come numbered.",
+                json!({"path": {"type": "string"}, "from_line": {"type": "integer"}, "lines": {"type": "integer", "description": "At most 1500."}}),
+                &["path"],
+            ),
+            Self::FindDisk => (
+                "Find a text in the files of the person's chosen folder. Returns paths, line numbers and lines.",
+                json!({"text": {"type": "string"}, "path": {"type": "string", "description": "A folder inside it. Leave it out for all."}}),
+                &["text"],
+            ),
+            Self::WriteDisk => (
+                "Create a file, or replace one completely, inside the person's chosen folder. The person sees the change and decides.",
+                json!({"path": {"type": "string"}, "content": {"type": "string", "description": "The complete file."}}),
+                &["path", "content"],
+            ),
+            Self::EditDisk => (
+                "Change one place in a file inside the person's chosen folder. The old text must appear exactly once. The person sees the change and decides.",
+                json!({"path": {"type": "string"}, "old": {"type": "string", "description": "The exact text to replace, with enough around it to be unique."}, "new": {"type": "string"}}),
+                &["path", "old", "new"],
+            ),
+            Self::RunCommand => (
+                "Run one program in the person's chosen folder and get its output. There is no shell, so no pipes, && or wildcards. It can write only inside the folder and has no internet. The person decides on each command.",
+                json!({"command": {"type": "array", "items": {"type": "string"}, "description": "The program and its arguments, such as [\"npm\", \"test\"]."}, "seconds": {"type": "integer", "description": "How long it may take, 120 if left out, 900 at most."}}),
+                &["command"],
+            ),
+            // Stands for many tools, whose definitions come from their servers.
+            Self::McpTools => return Value::Null,
         };
         json!({"type": "function", "function": {"name": self, "description": about,
             "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}}})
@@ -87,7 +191,7 @@ pub fn definitions(tools: &[Tool]) -> Vec<Value> {
             seen.push(*tool);
         }
     }
-    seen.into_iter().map(Tool::definition).collect()
+    seen.into_iter().map(Tool::definition).filter(|d| !d.is_null()).collect()
 }
 
 pub struct Done {
@@ -143,9 +247,9 @@ fn search_lines(v: &Value) -> Vec<String> {
         .collect()
 }
 
-type Outcome = std::result::Result<Done, String>;
+pub type Outcome = std::result::Result<Done, String>;
 
-fn inside(shown: impl Into<String>, content: impl Into<String>) -> Result<Outcome> {
+pub fn inside(shown: impl Into<String>, content: impl Into<String>) -> Result<Outcome> {
     Ok(Ok(Done { shown: shown.into(), content: content.into(), outside: None }))
 }
 
@@ -162,7 +266,15 @@ impl Handle {
             Tool::WriteFile => &["path", "content"],
             Tool::ReadFile => &["path"],
             Tool::MakeImage => &["prompt"],
-            Tool::ListFiles | Tool::TestArtifact => &[],
+            Tool::Calculate => &["expression"],
+            Tool::Recall | Tool::LookUp => &["query"],
+            Tool::Remember => &["fact"],
+            Tool::AskModel => &["question"],
+            Tool::ReadDisk => &["path"],
+            Tool::FindDisk => &["text"],
+            Tool::WriteDisk => &["path", "content"],
+            Tool::EditDisk => &["path", "old", "new"],
+            Tool::ListFiles | Tool::TestArtifact | Tool::ListDisk | Tool::RunCommand | Tool::McpTools => &[],
         };
         if let Some(missing) = wanted.iter().find(|k| !args[**k].is_string()) {
             return Ok(Err(format!("The argument \"{missing}\" is missing or not a string.")));
@@ -176,7 +288,7 @@ impl Handle {
                 }
                 self.budget.check(LOOKUP_USD)?;
                 let summary = format!("Search for \u{201c}{}\u{201d}", clean(&query, 300));
-                let ask = Ask { tool, summary, cost_usd: Some(LOOKUP_USD), host: None };
+                let ask = Ask { summary, cost_usd: Some(LOOKUP_USD), ..Ask::new(tool) };
                 if !self.permitted(lane, step, ask).await? {
                     return Ok(Err("The person did not allow this search. Go on without it.".into()));
                 }
@@ -198,7 +310,7 @@ impl Handle {
                 };
                 self.budget.check(LOOKUP_USD)?;
                 let summary = format!("Read {}", clean(url.as_str(), 400));
-                let ask = Ask { tool, summary, cost_usd: Some(LOOKUP_USD), host: Some(host.clone()) };
+                let ask = Ask { summary, cost_usd: Some(LOOKUP_USD), host: Some(host.clone()), ..Ask::new(tool) };
                 if !self.permitted(lane, step, ask).await? {
                     return Ok(Err(format!("The person did not allow reading {host}. Go on without it.")));
                 }
@@ -262,12 +374,8 @@ impl Handle {
                 let cost = model.unit_usd;
                 self.budget.check(cost.unwrap_or(0.0))?;
                 if cost.is_none_or(|c| c > 0.0) {
-                    let ask = Ask {
-                        tool,
-                        summary: format!("Make an image with {}: {}", model.name, clean(&prompt, 300)),
-                        cost_usd: cost,
-                        host: None,
-                    };
+                    let summary = format!("Make an image with {}: {}", model.name, clean(&prompt, 300));
+                    let ask = Ask { summary, cost_usd: cost, ..Ask::new(tool) };
                     if !self.permitted(lane, step, ask).await? {
                         return Ok(Err("The person did not allow making this image. Go on without it.".into()));
                     }
@@ -286,6 +394,61 @@ impl Handle {
                     Err(e) => Ok(Err(e.message)),
                 }
             }
+            Tool::Calculate => match calc::evaluate(text("expression")) {
+                Ok(value) => {
+                    let line = format!("{} = {}", clean(text("expression"), 300), calc::show(value));
+                    inside(line.clone(), line)
+                }
+                Err(why) => Ok(Err(format!("That can't be worked out: {why}."))),
+            },
+            Tool::Recall => {
+                let found = self.inner.recall(text("query"), 20)?;
+                let lines: Vec<String> = found.iter().map(|m| format!("- {}", m.text)).collect();
+                inside(
+                    plural(found.len(), "memory").replace("memorys", "memories"),
+                    if lines.is_empty() { "Nothing is remembered about this.".into() } else { lines.join("\n") },
+                )
+            }
+            Tool::Remember => {
+                let fact = clean(text("fact"), 600);
+                if fact.is_empty() {
+                    return Ok(Err("The fact is empty.".into()));
+                }
+                // What is remembered goes into later prompts, so a page must not be able to plant it.
+                let ask = Ask { summary: fact.clone(), once_only: true, ..Ask::new(tool) };
+                if !self.permitted(lane, step, ask).await? {
+                    return Ok(Err("The person did not want this remembered.".into()));
+                }
+                match self.inner.remember(&fact, false, &format!("run {}", self.id), None) {
+                    Ok(memory) => inside(memory.text, "Remembered."),
+                    Err(e) => Ok(Err(e.message)),
+                }
+            }
+            Tool::LookUp => {
+                let found = self.inner.look_up(text("query"), &[], 12_000)?;
+                if found.is_empty() {
+                    return inside("Nothing found", "No passage matches. Try other words, or go on without it.");
+                }
+                let content: Vec<String> = found.iter().map(|p| format!("[{}, {}]\n{}", p.title, p.path, p.text)).collect();
+                Ok(Ok(Done { shown: plural(found.len(), "passage"), content: content.join("\n\n"), outside: Some(MAX_RESULT) }))
+            }
+            Tool::AskModel => self.ask_model(lane, text("question"), args["model"].as_str()).await,
+            Tool::McpTools => Ok(Err("There is no tool with that name.".into())),
+            _ => self.run_mac_tool(lane, step, tool, &args).await,
+        }
+    }
+
+    /// Another model's view. It counts against the run's limits like every call.
+    async fn ask_model(&self, lane: &str, question: &str, wanted: Option<&str>) -> Result<Outcome> {
+        let Some(model) = self.inner.second_opinion(wanted, &[self.lane_model(lane)]) else {
+            return Ok(Err("There is no other model to ask.".into()));
+        };
+        let call =
+            llm::Call { model: model.id.clone(), messages: vec![json!({"role": "user", "content": question})], ..llm::Call::default() };
+        match self.talk(lane, &format!("{} answers", model.name), &call).await {
+            Ok(reply) => Ok(Ok(Done { shown: format!("Asked {}", model.name), content: reply.text, outside: Some(MAX_RESULT) })),
+            Err(e) if matches!(e.code, Code::Cancelled | Code::Limit) => Err(e),
+            Err(e) => Ok(Err(format!("{} couldn't answer: {}", model.name, e.message))),
         }
     }
 
@@ -370,6 +533,31 @@ mod tests {
         for name in ["web_search", "read_page", "write_file", "read_file", "list_files", "test_artifact", "make_image"] {
             assert_eq!(definitions(&[Tool::named(name).unwrap(); 2])[0]["function"]["name"], name);
         }
+        for name in [
+            "calculate",
+            "recall",
+            "remember",
+            "look_up",
+            "ask_model",
+            "list_disk",
+            "read_disk",
+            "find_disk",
+            "write_disk",
+            "edit_disk",
+            "run_command",
+        ] {
+            let d = &definitions(&[Tool::named(name).unwrap()])[0]["function"];
+            assert_eq!(d["name"], name);
+            assert!(
+                d["parameters"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|k| d["parameters"]["properties"][k.as_str().unwrap()].is_object()),
+                "{name}"
+            );
+        }
+        assert!(definitions(&[Tool::McpTools]).is_empty());
         assert_eq!(Tool::named("run_shell"), None);
     }
 }
