@@ -57,7 +57,7 @@ struct SettingsView: View {
                 }
                 Section("Artifact Lab") {
                     Toggle("Allow code, styles and fonts from public CDNs", isOn: Binding(get: { studio.settings.labNetwork == "cdn" }, set: { studio.change(["lab_network": $0 ? "cdn" : "none"]) }))
-                    Toggle("Offer to test code I copy from Venice", isOn: Binding(get: { studio.settings.clipboardWatch }, set: { studio.change(["clipboard_watch": .bool($0)]) }))
+                    Toggle("Look at what I copy from Venice, and offer to test code or fix faults", isOn: Binding(get: { studio.settings.clipboardWatch }, set: { studio.change(["clipboard_watch": .bool($0)]) }))
                 }
                 Section("Venice site") {
                     Text("Vincennes runs no code of its own in Venice's pages and never sends a message for you there. Venice's terms ask that people use its site themselves.").font(.callout).foregroundStyle(Theme.quiet)

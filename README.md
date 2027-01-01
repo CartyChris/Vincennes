@@ -26,7 +26,7 @@ The app is closed off from the rest of your Mac by Apple's sandbox, so it can't 
 
 **Tools for every model.** Exact sums, memory, your documents, other models, the web, the Artifact Lab, one folder of yours, commands and your MCP tools. Models that can't call tools are told how to ask in words, so small local models can use them too. A change to a file, a command and one of your own tools always ask you first.
 
-**On Venice's site too.** Venice's terms bar scripts there, so nothing is injected. Instead, Relay writes a boosted message for you to paste. If the model on the site asks for a tool, copy its answer: the tool runs on your Mac, and the next message brings the result back. Check finds faults in an answer you copied and writes the follow-up.
+**On Venice's site too.** Venice's terms bar scripts there, so nothing is injected. Instead, Relay writes a boosted message for you to paste. If the model on the site asks for a tool, copy its answer: the tool runs on your Mac, and the next message brings the result back. Check finds faults in an answer you copied and writes the follow-up. A wrong sum or a part that was left out is pointed out as soon as you copy it.
 
 **Does a boost help?** That depends on the model and on what you ask. "Test the boost" answers your own prompts with and without it, and has a judge compare them without knowing which is which.
 

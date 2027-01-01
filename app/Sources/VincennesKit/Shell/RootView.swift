@@ -84,7 +84,13 @@ public struct RootView: View {
         clipboard.judge = { [weak studio] text in
             guard let studio, let sniff: Sniff = try? studio.bridge?.callNow("artifact.sniff", ["text": .string(text)]) else { return nil }
             // During a relay any answer counts, even plain words.
-            if sniff.kind == nil, studio.relay?.state != "waiting_copy" { return nil }
+            if sniff.kind == nil, studio.relay?.state != "waiting_copy" {
+                // Plain words only when something in them is certainly wrong, so that a copy is rarely interrupted.
+                guard text.count > 80, let check: AnswerCheck = try? studio.bridge?.callNow("answer.check", ["text": .string(text)]),
+                      // Part of an answer may have been copied, so an abrupt end says nothing.
+                      let finding = check.findings.first(where: { ["arithmetic", "left_out", "repeats"].contains($0.id) }) else { return nil }
+                return ClipboardWatcher.Offer(text: text, kind: nil, title: nil, lines: sniff.lines, finding: finding.title)
+            }
             return ClipboardWatcher.Offer(text: text, kind: sniff.kind, title: sniff.title, lines: sniff.lines)
         }
         clipboard.start()
