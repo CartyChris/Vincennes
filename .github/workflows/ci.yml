@@ -48,11 +48,12 @@ jobs:
           key: core-test-${{ hashFiles('core/Cargo.lock', 'core/**/*.rs', 'lab/*.js') }}
           restore-keys: core-test-
       - run: scripts/core.sh
-      # The rules that contain commands are Apple's, so only a Mac can test them.
-      - run: cargo test -p vincennes-cli --locked
-        working-directory: core
       - run: swift build --package-path app --build-tests
       - run: swift test --package-path app --skip-build
+      # The rules that contain commands are Apple's, so only a Mac can test them.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p vincennes-cli --locked
+        working-directory: core
   bundle:
     name: Mac download
     runs-on: macos-26
