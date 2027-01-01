@@ -1,10 +1,12 @@
 # Vincennes design
 
-Unofficial macOS studio around Venice AI. Three things in one window:
+Unofficial macOS studio around Venice AI. Five things, in one window and around it:
 
 1. **The live Venice site**, untouched, signed in by the person on Venice's own page.
 2. **A studio laid over and beside it**: composer, prompt library, artifact lab, guided relay.
-3. **An orchestrator** that runs chats, model comparisons, crews and self-testing builds through Venice's official API.
+3. **An orchestrator** that runs chats, model comparisons, crews and self-testing builds through Venice's official API, and through models on the Mac.
+4. **The person's own engines and tools**: local servers, command-line tools, Apple's model, a folder, commands and MCP servers.
+5. **A way in from outside**: a program for Terminal, an address in OpenAI's shape, an MCP server and the Services menu.
 
 ## What the research decided
 
