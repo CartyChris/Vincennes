@@ -15,7 +15,7 @@ use helper::{identity, Helper};
 use jail::Jail;
 use place::{is_id, Custom, McpServer, Place};
 use serde_json::{json, Value};
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -235,7 +235,9 @@ async fn ask(place: &Place, tool: &str, mut body: Value) -> Done {
         fields.retain(|_, v| !v.is_null());
     }
     let way = Arc::new(Way::open(place).await?);
-    println!("{}", way.tool(tool, body).await?.trim_end());
+    let text = way.tool(tool, body).await?;
+    // Whoever reads this may stop early, as `head` does.
+    let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
     Ok(())
 }
 
@@ -303,7 +305,7 @@ fn show_code(place: &Place) -> Done {
     if cfg!(target_os = "macos") && std::io::stdout().is_terminal() {
         let copied = Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn().and_then(|mut child| {
             if let Some(mut input) = child.stdin.take() {
-                std::io::Write::write_all(&mut input, code.as_bytes())?;
+                input.write_all(code.as_bytes())?;
             }
             child.wait()
         });
