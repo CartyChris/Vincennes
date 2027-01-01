@@ -27,13 +27,27 @@ struct SettingsView: View {
                             if saving { ProgressView().controlSize(.small) }
                         }
                     }
-                    Text("Chats, runs and media tools here use the API, and Venice bills it to your API balance. The Venice tab uses your account and plan as usual, with no key.")
+                    Text("Chats and runs with Venice's models and the media tools use the API, and Venice bills it to your API balance. The Venice tab uses your account and plan as usual, with no key.")
                         .font(.callout).foregroundStyle(Theme.quiet)
                 }
                 Section("Models") {
                     ModelMenu(title: "Chats", none: "Choose for me", selection: setting(\.defaultModel, "default_model"))
                     ModelMenu(title: "Build and test", none: "Same as chats", selection: setting(\.buildModel, "build_model"))
+                    ModelMenu(title: "Checks and critiques", none: "A free one, if there is one", selection: setting(\.criticModel, "critic_model"))
                     Button("Refresh the model list") { Task { await studio.refreshModels() } }
+                }
+                Section("Boost") {
+                    Toggle("Boost new chats and prompts for the site", isOn: boost(\.on))
+                    Group {
+                        Toggle("How to answer well", isOn: boost(\.standards))
+                        Toggle("Choose skills that fit", isOn: boost(\.autoSkills))
+                        Toggle("What Vincennes remembers", isOn: boost(\.memory))
+                        Toggle("My documents", isOn: boost(\.knowledge))
+                    }.disabled(!studio.settings.boost.on)
+                    Text("A boost adds these to a prompt when they fit. What is added goes to the model you ask, and shows under its answer.").font(.callout).foregroundStyle(Theme.quiet)
+                }
+                Section("This Mac") {
+                    Button("Local models, command-line tools and other programs…") { dismiss(); studio.section = .engines }
                 }
                 Section("Spending") {
                     Stepper("Stop for the day at \(Format.usd(studio.settings.dailyLimitUsd))", value: number(\.dailyLimitUsd, "daily_limit_usd"), in: 0...500, step: 1)
@@ -43,7 +57,7 @@ struct SettingsView: View {
                 }
                 Section("Artifact Lab") {
                     Toggle("Allow code, styles and fonts from public CDNs", isOn: Binding(get: { studio.settings.labNetwork == "cdn" }, set: { studio.change(["lab_network": $0 ? "cdn" : "none"]) }))
-                    Toggle("Offer to test code I copy from Venice", isOn: Binding(get: { studio.settings.clipboardWatch }, set: { studio.change(["clipboard_watch": .bool($0)]) }))
+                    Toggle("Look at what I copy from Venice, and offer to test code or fix faults", isOn: Binding(get: { studio.settings.clipboardWatch }, set: { studio.change(["clipboard_watch": .bool($0)]) }))
                 }
                 Section("Venice site") {
                     Text("Vincennes runs no code of its own in Venice's pages and never sends a message for you there. Venice's terms ask that people use its site themselves.").font(.callout).foregroundStyle(Theme.quiet)
@@ -74,6 +88,13 @@ struct SettingsView: View {
     }
     private func setting(_ path: KeyPath<StudioSettings, String?>, _ name: String) -> Binding<String?> {
         Binding(get: { studio.settings[keyPath: path] }, set: { studio.change(.object([name: .optional($0)])) })
+    }
+    private func boost(_ path: WritableKeyPath<Boost, Bool>) -> Binding<Bool> {
+        Binding(get: { studio.settings.boost[keyPath: path] }, set: { value in
+            var changed = studio.settings.boost
+            changed[keyPath: path] = value
+            studio.change(["boost": changed.json])
+        })
     }
     private func number(_ path: KeyPath<StudioSettings, Double>, _ name: String) -> Binding<Double> {
         Binding(get: { studio.settings[keyPath: path] }, set: { studio.change(.object([name: .number($0)])) })

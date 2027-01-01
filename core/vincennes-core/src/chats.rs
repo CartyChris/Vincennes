@@ -1,9 +1,12 @@
 //! Chats: what they hold, and sending them.
 
 use crate::artifacts;
+use crate::boost::{Boost, Used};
+use crate::engine::{Opening, Origin, Spec};
 use crate::error::{Code, CoreError, Result};
 use crate::llm::{self, Call, Citation, Usage};
 use crate::settings::WebSearch;
+use crate::tools::Tool;
 use crate::util::{cap, clean, lock, new_id, now};
 use crate::Inner;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -49,6 +52,12 @@ pub struct ChatOptions {
     pub web_search: WebSearch,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character_slug: Option<String>,
+    pub boost: Boost,
+    /// Tools for this chat. With any, an agent answers and asks before it does something.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +91,12 @@ pub struct Message {
     pub citations: Vec<Citation>,
     pub attachments: Vec<Attachment>,
     pub artifacts: Vec<String>,
+    /// What a boost added to the prompt for this answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<Used>,
+    /// The run that used tools for this answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     pub created_at: String,
 }
 
@@ -100,6 +115,8 @@ impl Message {
             citations: Vec::new(),
             attachments: Vec::new(),
             artifacts: Vec::new(),
+            used: Vec::new(),
+            run: None,
             created_at: now(),
         })
     }
@@ -162,6 +179,14 @@ fn check_options(options: &ChatOptions) -> Result<()> {
     Ok(())
 }
 
+impl ChatOptions {
+    /// The tools that can work: those for files need a folder.
+    fn usable_tools(&self) -> Vec<Tool> {
+        let folder = self.folder.as_deref().is_some_and(|f| !f.trim().is_empty());
+        self.tools.iter().copied().filter(|t| folder || !t.on_disk()).collect()
+    }
+}
+
 fn some_text(text: Option<String>) -> Option<String> {
     text.filter(|t| !t.trim().is_empty())
 }
@@ -194,8 +219,10 @@ fn part(file: &FileData) -> Value {
 
 impl Inner {
     pub fn chat_create(&self, args: Create) -> Result<Chat> {
-        let options =
-            args.options.unwrap_or_else(|| ChatOptions { web_search: lock(&self.settings).web_search_default, ..ChatOptions::default() });
+        let options = args.options.unwrap_or_else(|| {
+            let settings = lock(&self.settings);
+            ChatOptions { web_search: settings.web_search_default, boost: settings.boost.clone(), ..ChatOptions::default() }
+        });
         check_options(&options)?;
         let at = now();
         let chat = Chat {
@@ -262,6 +289,10 @@ impl Inner {
 
     pub fn chat_delete(&self, id: &str) -> Result<()> {
         self.chat_stop(id);
+        // The runs behind its answers belong to the chat.
+        for run in self.store.chat(id)?.messages.into_iter().filter_map(|m| m.run) {
+            let _ = self.run_delete(&run);
+        }
         self.store.delete_chat(id)
     }
 
@@ -287,8 +318,9 @@ impl Inner {
         if files.iter().map(|f| f.data.len()).sum::<usize>() > MAX_ATTACHED {
             return Err(CoreError::invalid("Attachments can be 20 MB together at most."));
         }
-        self.ready_to_ask()?;
         let model = self.pick_model(chat.model.as_deref())?;
+        self.ready_to_ask([model.as_str()])?;
+        self.check_member(&model, &chat.options.usable_tools())?;
         let mut user = Message::new("user", text, Status::Done)?;
         user.attachments = files.iter().map(|f| Attachment { name: f.name.clone(), mime: f.mime.clone(), bytes: f.data.len() }).collect();
         if chat.title == NEW_TITLE && chat.messages.is_empty() {
@@ -308,8 +340,9 @@ impl Inner {
         let Some(user) = chat.messages.last().filter(|m| m.role == "user").cloned() else {
             return Err(CoreError::invalid("There is nothing to try again."));
         };
-        self.ready_to_ask()?;
         let model = self.pick_model(chat.model.as_deref())?;
+        self.ready_to_ask([model.as_str()])?;
+        self.check_member(&model, &chat.options.usable_tools())?;
         if let Some(old) = old {
             self.store.delete_message(&old.id)?;
         }
@@ -389,6 +422,15 @@ impl Inner {
     fn start_answer(self: &Arc<Self>, chat: Chat, model: String) -> Result<Message> {
         let mut message = Message::new("assistant", "", Status::Streaming)?;
         message.model = Some(model.clone());
+        let request = chat.messages.iter().rev().find(|m| m.role == "user").map(|m| m.text.clone()).unwrap_or_default();
+        if !chat.options.usable_tools().is_empty() {
+            return self.start_agent_answer(chat, message, request);
+        }
+        let mut chat = chat;
+        // A character has a voice of its own, which standards for good answers would flatten.
+        if chat.options.character_slug.is_none() {
+            (chat.system, message.used) = self.boosted_system(chat.system.as_deref(), &request, &chat.options.boost, &model)?;
+        }
         let call = Call {
             model,
             messages: self.chat_messages(&chat)?,
@@ -399,25 +441,94 @@ impl Inner {
             character: chat.options.character_slug.clone(),
             ..Call::default()
         };
-        let live = Arc::new(Mutex::new(message.clone()));
-        let cancel = self.quit.child_token();
-        {
-            let mut chats = lock(&self.chats);
-            if chats.contains_key(&chat.id) {
-                return Err(CoreError::invalid("This chat is still answering. Stop it first, or wait."));
-            }
-            self.store.add_message(&chat.id, &message, &[])?;
-            chats.insert(chat.id.clone(), Active { message: live.clone(), cancel: cancel.clone() });
-        }
+        let (live, cancel) = self.go_live(&chat.id, &message)?;
         let inner = self.clone();
         self.spawn(async move { inner.answer(&chat.id, call, &live, &cancel).await });
         Ok(message)
     }
 
-    async fn answer(&self, chat: &str, call: Call, live: &Mutex<Message>, cancel: &CancellationToken) {
+    fn go_live(&self, chat: &str, message: &Message) -> Result<(Arc<Mutex<Message>>, CancellationToken)> {
+        let live = Arc::new(Mutex::new(message.clone()));
+        let cancel = self.quit.child_token();
+        let mut chats = lock(&self.chats);
+        if chats.contains_key(chat) {
+            return Err(CoreError::invalid("This chat is still answering. Stop it first, or wait."));
+        }
+        self.store.add_message(chat, message, &[])?;
+        chats.insert(chat.to_owned(), Active { message: live.clone(), cancel: cancel.clone() });
+        Ok((live, cancel))
+    }
+
+    /// With tools an agent answers. Its steps and questions are in a run that the message names.
+    fn start_agent_answer(self: &Arc<Self>, mut chat: Chat, mut message: Message, request: String) -> Result<Message> {
+        let system = chat.system.take();
+        let (mirror, mut pieces) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+        let opening = Opening {
+            messages: self.chat_messages(&chat)?,
+            system,
+            temperature: chat.options.temperature,
+            max_output: chat.options.max_output_tokens,
+            reasoning_effort: chat.options.reasoning_effort.clone(),
+            mirror: Some(mirror),
+        };
+        let folder = chat.options.folder.clone().filter(|f| !f.trim().is_empty());
+        let tools = chat.options.usable_tools();
+        let spec = Spec::Agent {
+            goal: if request.trim().is_empty() { "Answer about the attached files.".into() } else { request },
+            model: message.model.clone().unwrap_or_default(),
+            tools,
+            boost: chat.options.boost.clone(),
+            folder,
+            limits: None,
+        };
+        self.check_free(&chat.id)?;
+        let run = self.start_run(spec, Origin::Chat, Some(opening))?;
+        message.run = Some(run.id.clone());
+        let (live, cancel) = match self.go_live(&chat.id, &message) {
+            Ok(started) => started,
+            Err(e) => {
+                run.cancel.cancel();
+                return Err(e);
+            }
+        };
+        let (inner, chat) = (self.clone(), chat.id);
+        self.spawn(async move {
+            let mut writer = inner.writer(&chat, &live);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled(), if !run.cancel.is_cancelled() => run.cancel.cancel(),
+                    Some((text, reasoning)) = pieces.recv() => writer(&text, &reasoning),
+                    _ = run.ended.cancelled() => break,
+                }
+            }
+            drop(writer);
+            let over = run.snapshot();
+            let mut done = lock(&live).clone();
+            if let Some(text) = over.result.filter(|t| !t.trim().is_empty()) {
+                // The last turn is the answer. What was said between the tools is in the run.
+                done.text = text;
+            }
+            done.artifacts.extend(over.artifact);
+            done.usage = Some(Usage { input_tokens: over.usage.input_tokens, output_tokens: over.usage.output_tokens, cached_tokens: 0 });
+            done.cost_usd = Some(over.usage.cost_usd);
+            use crate::engine::Status as Ran;
+            (done.status, done.error) = match over.status {
+                Ran::Done => (Status::Done, None),
+                Ran::Failed => (Status::Failed, Some(json!(CoreError::new(Code::Upstream, over.reason.unwrap_or_default())))),
+                _ if cancel.is_cancelled() => (Status::Stopped, None),
+                _ => (Status::Stopped, Some(json!(CoreError::new(Code::Limit, over.reason.unwrap_or_default())))),
+            };
+            inner.finish_answer(&chat, done);
+        });
+        Ok(message)
+    }
+
+    /// Puts text into a live answer, tells the shell, and saves now and then.
+    fn writer<'a>(&'a self, chat: &'a str, live: &'a Mutex<Message>) -> impl FnMut(&str, &str) + Send + 'a {
         let id = lock(live).id.clone();
         let mut saved = Instant::now();
-        let mut on_delta = |text: &str, reasoning: &str| {
+        move |text: &str, reasoning: &str| {
             let mut message = lock(live);
             message.text.push_str(text);
             message.reasoning.push_str(reasoning);
@@ -433,7 +544,11 @@ impl Inner {
                 saved = Instant::now();
                 let _ = self.store.save_message(&message);
             }
-        };
+        }
+    }
+
+    async fn answer(&self, chat: &str, call: Call, live: &Mutex<Message>, cancel: &CancellationToken) {
+        let mut on_delta = self.writer(chat, live);
         let (reply, result) = llm::ask(self, &call, None, cancel, &mut on_delta).await;
 
         let mut done = lock(live).clone();
@@ -448,6 +563,11 @@ impl Inner {
             Err(e) if e.code == Code::Limit => (Status::Stopped, Some(json!(e))),
             Err(e) => (Status::Failed, Some(json!(e))),
         };
+        drop(on_delta);
+        self.finish_answer(chat, done);
+    }
+
+    fn finish_answer(&self, chat: &str, mut done: Message) {
         let deleted = self.store.chat(chat).is_err();
         if !deleted && done.status == Status::Done {
             let source = json!({"type": "chat", "chat": chat, "message": done.id});

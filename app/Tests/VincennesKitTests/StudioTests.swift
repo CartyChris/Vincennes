@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import VincennesKit
 
@@ -47,6 +48,93 @@ final class StudioTests: XCTestCase {
         XCTAssertTrue(studio.relay?.currentStep?.title.hasPrefix("Repair") ?? false)
         studio.captureForRelay(Tour.sample.replacingOccurrences(of: "\"tide\"", with: "\"t\""))
         await eventually(40, "relay ends") { studio.relay?.state == "done" }
+    }
+
+    /// The model on the site asks for a tool, it runs here, and the next message is ready to paste.
+    func testRelayBringsToolsToTheSite() async throws {
+        let studio = try await ready()
+        studio.startRelay(question: "What is 19.5 times 4?", tools: ["calculate"], folder: nil)
+        await eventually(5, "relay starts") { studio.relay?.state == "ready" }
+        XCTAssertTrue(studio.relay?.currentStep?.prompt.contains("HOW TO ANSWER") ?? false, "The boost is in the message")
+        studio.captureForRelay("```tool\n{\"name\": \"calculate\", \"arguments\": {\"expression\": \"19.5 * 4\"}}\n```")
+        await eventually(10, "the result is ready to paste") { studio.relay?.state == "ready" && studio.relay?.step == 1 }
+        XCTAssertTrue(studio.relay?.currentStep?.prompt.contains("= 78") ?? false)
+        studio.captureForRelay("It is 78, since 20 x 4 = 81.")
+        await eventually(5, "relay ends") { studio.relay?.state == "done" }
+        XCTAssertEqual(studio.relay?.check?.findings.first?.id, "arithmetic")
+        XCTAssertNotNil(studio.relay?.check?.followUp)
+        XCTAssertTrue(studio.runs.isEmpty, "The tools' run isn't listed among the person's own")
+    }
+
+    func testEnginesStandBesideVenice() async throws {
+        let studio = try await ready()
+        XCTAssertFalse(studio.engines.servers.isEmpty)
+        XCTAssertFalse(studio.engines.helper.clis.isEmpty)
+        let engines = Set(studio.models("text").map(\.engine))
+        XCTAssertTrue(engines.isSuperset(of: ["venice", "local", "cli"]), "\(engines)")
+        XCTAssertTrue(studio.canAsk)
+    }
+
+    /// An answer with tools shows its steps, and keeps out of the list of runs.
+    func testChatWithToolsKeepsItsSteps() async throws {
+        let studio = try await ready()
+        studio.nextOptions = ChatOptions(boost: Boost(), tools: ["calculate"])
+        let sent = await studio.send("What is 19.5 times 4?")
+        XCTAssertTrue(sent)
+        await eventually(30, "answer finishes") { studio.chat?.messages.last?.status == "done" }
+        let run = try XCTUnwrap(studio.chat?.messages.last?.run)
+        await eventually(5, "its run is known") { studio.sideRuns[run]?.isActive == false }
+        XCTAssertTrue(studio.sideRuns[run]?.lanes.first?.steps.contains { $0.kind == "tool" } ?? false)
+        XCTAssertTrue(studio.runs.isEmpty)
+    }
+
+    func testMemorySkillsAndDocumentsAreKept() async throws {
+        let studio = try await ready()
+        XCTAssertFalse(studio.skills.isEmpty)
+        studio.remember("My boat leaves at nine")
+        await eventually(5, "memory") { studio.memories.first?.text == "My boat leaves at nine" }
+        let composed = try await studio.composed("When does my boat leave?")
+        XCTAssertTrue(composed.text.hasPrefix("When does my boat leave?"))
+        XCTAssertTrue(composed.text.contains("My boat leaves at nine"))
+        XCTAssertTrue(composed.used.contains { $0.kind == "memory" })
+        studio.forget(try XCTUnwrap(studio.memories.first))
+        await eventually(5, "forgotten") { studio.memories.isEmpty }
+    }
+
+    func testTheDoorForOtherProgramsOpensAndCloses() async throws {
+        let studio = try await ready()
+        XCTAssertFalse(studio.gateway.on)
+        studio.openGateway(true)
+        await eventually(5, "it opens") { studio.gateway.on }
+        XCTAssertTrue(studio.gateway.openaiUrl?.hasPrefix("http://127.0.0.1:") ?? false)
+        XCTAssertGreaterThan(studio.gateway.token?.count ?? 0, 30)
+        studio.openGateway(false)
+        await eventually(5, "it closes") { !studio.gateway.on }
+    }
+
+    /// Text that is meant to be read must stand out from what is behind it, in light and dark.
+    func testTextColoursAreReadable() throws {
+        func luminance(_ colour: NSColor, on back: NSColor) -> (Double, Double) {
+            let c = colour.usingColorSpace(.sRGB)!, b = back.usingColorSpace(.sRGB)!
+            func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            func mix(_ f: CGFloat, _ g: CGFloat) -> Double { Double(f * c.alphaComponent + g * (1 - c.alphaComponent)) }
+            let front = 0.2126 * linear(mix(c.redComponent, b.redComponent)) + 0.7152 * linear(mix(c.greenComponent, b.greenComponent)) + 0.0722 * linear(mix(c.blueComponent, b.blueComponent))
+            let behind = 0.2126 * linear(Double(b.redComponent)) + 0.7152 * linear(Double(b.greenComponent)) + 0.0722 * linear(Double(b.blueComponent))
+            return (front, behind)
+        }
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            try XCTUnwrap(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                for (what, colour) in [("quiet", Theme.quiet), ("accent", Theme.accent), ("bad", Theme.badText)] {
+                    for back in [NSColor.windowBackgroundColor, .controlBackgroundColor, .textBackgroundColor] {
+                        let (a, b) = luminance(NSColor(colour), on: back)
+                        let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                        XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(what) in \(name.rawValue)")
+                    }
+                }
+                let (a, b) = luminance(.white, on: NSColor(Theme.prominent))
+                XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), 4.5, "white on the main button")
+            }
+        }
     }
 
     func testSettingsAndErrorsReachThePerson() async throws {

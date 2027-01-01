@@ -20,7 +20,29 @@ public struct StudioSettings: Codable, Equatable, Sendable {
     public var webSearchDefault: String = "off"
     public var includeVeniceSystemPrompt: Bool = false
     public var homeUrl: String = "https://venice.ai/"
+    public var boost = Boost()
+    public var criticModel: String?
+    public var localServers: [LocalServer] = []
+    public var gateway: Bool = false
 }
+
+/// What is added to a prompt so that a model answers it better.
+public struct Boost: Codable, Equatable, Sendable {
+    public var on = true
+    public var standards = true
+    public var autoSkills = true
+    public var skills: [String] = []
+    public var memory = true
+    public var knowledge = true
+    public var shelves: [String] = []
+
+    var json: JSONValue {
+        ["on": .bool(on), "standards": .bool(standards), "auto_skills": .bool(autoSkills), "skills": .array(skills.map { .string($0) }),
+         "memory": .bool(memory), "knowledge": .bool(knowledge), "shelves": .array(shelves.map { .string($0) })]
+    }
+}
+
+public struct LocalServer: Codable, Equatable, Hashable, Sendable { public var id: String; public var name: String; public var url: String }
 
 public struct Spend: Codable, Equatable, Sendable {
     public var usd: Double = 0
@@ -47,10 +69,16 @@ public struct Model: Codable, Identifiable, Hashable, Sendable {
     public var resolutions: [String]
     public var beta: Bool
     public var offline: Bool
+    /// `venice`, `local`, `cli` or `apple`.
+    public var engine: String
+    public var source: String?
 
+    var isFree: Bool { engine != "venice" }
     var title: String { name.isEmpty ? id : name }
     var usesTools: Bool { capabilities.contains("supportsFunctionCalling") }
     var priceLine: String? {
+        if engine == "cli" { return "Uses your own account with \(source ?? "this tool")" }
+        if isFree { return "Runs on this Mac, for nothing" }
         if let input = inputUsdPerM, let output = outputUsdPerM {
             return "\(Format.usd(input)) in, \(Format.usd(output)) out per million tokens"
         }
@@ -64,9 +92,14 @@ public struct ChatOptions: Codable, Equatable, Sendable {
     public var reasoningEffort: String?
     public var webSearch: String = "off"
     public var characterSlug: String?
+    public var boost = Boost(on: false)
+    public var tools: [String]?
+    public var folder: String?
 
     var json: JSONValue {
-        var fields: [String: JSONValue] = ["web_search": .string(webSearch)]
+        var fields: [String: JSONValue] = ["web_search": .string(webSearch), "boost": boost.json]
+        if let tools, !tools.isEmpty { fields["tools"] = .array(tools.map { .string($0) }) }
+        if let folder { fields["folder"] = .string(folder) }
         if let temperature { fields["temperature"] = .number(temperature) }
         if let maxOutputTokens { fields["max_output_tokens"] = .number(Double(maxOutputTokens)) }
         if let reasoningEffort { fields["reasoning_effort"] = .string(reasoningEffort) }
@@ -92,8 +125,14 @@ public struct Message: Codable, Identifiable, Sendable {
     public var citations: [Citation]
     public var attachments: [AttachmentInfo]
     public var artifacts: [String]
+    /// What a boost added for this answer.
+    public var used: [Used]?
+    /// The run that used tools for this answer.
+    public var run: String?
     public var createdAt: String
 }
+
+public struct Used: Codable, Hashable, Sendable { public var kind: String; public var id: String; public var title: String }
 
 public struct Chat: Codable, Identifiable, Sendable {
     public var id: String
@@ -142,6 +181,9 @@ public struct Approval: Codable, Identifiable, Sendable {
     public var summary: String
     public var costUsd: Double?
     public var host: String?
+    /// The whole command, change or arguments.
+    public var detail: String?
+    public var onceOnly: Bool?
     public var state: String
 }
 
@@ -163,6 +205,8 @@ public struct Run: Codable, Identifiable, Sendable {
     public var artifact: String?
     public var usage: RunUsage
     public var approvals: [Approval]
+    /// `person`, `chat` or `relay`.
+    public var origin: String?
     public var createdAt: String
     public var updatedAt: String
 
@@ -256,9 +300,82 @@ public struct Relay: Codable, Identifiable, Sendable {
     public var steps: [RelayStep]
     public var artifact: String?
     public var round: Int
+    public var tools: [String]?
+    public var folder: String?
+    public var run: String?
+    public var check: AnswerCheck?
 
     var currentStep: RelayStep? { steps.indices.contains(step) ? steps[step] : nil }
 }
+
+public struct Finding: Codable, Hashable, Sendable { public var id: String; public var title: String; public var fix: String }
+public struct Problem: Codable, Hashable, Sendable { public var what: String; public var fix: String }
+
+/// What a check found in an answer, by rule or by another model.
+public struct AnswerCheck: Codable, Hashable, Sendable {
+    public var findings: [Finding]
+    public var followUp: String?
+    public var score: Int?
+    public var modelName: String?
+    public var problems: [Problem]?
+}
+
+public struct ComposedPrompt: Codable, Sendable { public var text: String; public var system: String; public var used: [Used]; public var tokens: Int }
+
+public struct Skill: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+    public var about: String
+    public var body: String
+    public var builtin: Bool
+}
+
+public struct Memory: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+    public var always: Bool
+    public var source: String
+}
+
+public struct ShelfFile: Codable, Hashable, Sendable { public var path: String; public var bytes: Int }
+public struct Shelf: Codable, Identifiable, Hashable, Sendable { public var id: String; public var title: String; public var files: [ShelfFile] }
+
+public struct EngineServer: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var url: String
+    public var running: Bool
+    public var models: Int
+    public var own: Bool
+}
+public struct EngineTool: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var version: String?
+    public var path: String?
+    public var works: Bool?
+}
+public struct HelperState: Codable, Hashable, Sendable {
+    public var linked = false
+    public var running = false
+    public var contained: Bool?
+    public var clis: [EngineTool] = []
+}
+public struct AppleState: Codable, Hashable, Sendable { public var available = false; public var reason: String? }
+public struct Engines: Codable, Sendable {
+    public var servers: [EngineServer] = []
+    public var helper = HelperState()
+    public var apple = AppleState()
+    public var models: [Model] = []
+}
+public struct GatewayState: Codable, Equatable, Sendable {
+    public var on = false
+    public var openaiUrl: String?
+    public var mcpUrl: String?
+    public var token: String?
+}
+public struct ToolServer: Codable, Hashable, Identifiable, Sendable { public var name: String; public var about: String; public var tools: Int; public var error: String?; public var id: String { name } }
+public struct ToolServers: Codable, Sendable { public var servers: [ToolServer] }
 
 public struct Asset: Codable, Identifiable, Hashable, Sendable {
     public var id: String

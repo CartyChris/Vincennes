@@ -166,12 +166,17 @@ struct ModelMenu: View {
     var none = "Default model"
     @Binding var selection: String?
     var toolsOnly = false
+    private static let groups: [(Set<String>, String)] = [(["venice"], "Venice"), (["local", "apple"], "On this Mac"), (["cli"], "Your command-line tools")]
 
     var body: some View {
         let list = studio.models(kind).filter { !toolsOnly || $0.usesTools }
         Picker(title, selection: $selection) {
             Text(none).tag(String?.none)
-            ForEach(list) { model in Text(model.title).tag(String?.some(model.id)) }
+            let groups = Self.groups.map { group in (title: group.1, models: list.filter { group.0.contains($0.engine) }) }.filter { !$0.models.isEmpty }
+            ForEach(groups, id: \.title) { group in
+                // One group needs no heading.
+                Section(groups.count > 1 ? group.title : "") { ForEach(group.models) { model in Text(model.title).tag(String?.some(model.id)) } }
+            }
             if let selection, !list.contains(where: { $0.id == selection }) {
                 Text(studio.modelName(selection)).tag(String?.some(selection))
             }

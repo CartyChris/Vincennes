@@ -42,7 +42,9 @@ All times are RFC 3339 UTC strings. Ids are opaque strings. Absent optional fiel
 | `spend.today` | | `{usd, calls, unpriced_calls, limit_usd}` |
 | `account.check` **async** | | `{ok, detail}` (raw balances if the key may read them) |
 
-`Settings`: `{default_model, build_model, daily_limit_usd: 5.0, run_limit_usd: 1.0, lab_network: "none"|"cdn", clipboard_watch: true, web_search_default: "off"|"auto"|"on", include_venice_system_prompt: false, home_url: "https://venice.ai/"}`
+`Settings`: `{default_model, build_model, daily_limit_usd: 5.0, run_limit_usd: 1.0, lab_network: "none"|"cdn", clipboard_watch: true, web_search_default: "off"|"auto"|"on", include_venice_system_prompt: false, home_url: "https://venice.ai/", boost: Boost, critic_model, local_servers: [{id, name, url}], gateway: false}`. In settings, a boost is on to begin with: it is what new chats and prompts for the site are given.
+
+Every command except those of the key, the account, media and characters works without a key when the models it asks aren't Venice's.
 
 ### Models
 | cmd | args | value |
@@ -50,7 +52,44 @@ All times are RFC 3339 UTC strings. Ids are opaque strings. Absent optional fiel
 | `models.refresh` **async** | | `[Model]` |
 | `models.list` | `{kind?}` | `[Model]` (cached) |
 
-`Model`: `{id, name, kind: "text"|"image"|"video"|"tts"|"asr"|"music"|"embedding"|"upscale"|"inpaint"|"other", context_tokens?, max_output_tokens?, privacy?, traits: [string], capabilities: [string], input_usd_per_m?, output_usd_per_m?, unit_usd?, voices: [string], durations: [string], aspect_ratios: [string], resolutions: [string], beta, offline}`. Capabilities are Venice's own flag names that are true, for example `supportsFunctionCalling`, `supportsVision`, `supportsReasoning`, `supportsWebSearch`.
+`Model`: `{id, name, kind: "text"|"image"|"video"|"tts"|"asr"|"music"|"embedding"|"upscale"|"inpaint"|"other", context_tokens?, max_output_tokens?, privacy?, traits: [string], capabilities: [string], input_usd_per_m?, output_usd_per_m?, unit_usd?, voices: [string], durations: [string], aspect_ratios: [string], resolutions: [string], beta, offline, engine: "venice"|"local"|"cli"|"apple", source}`. Capabilities are Venice's own flag names that are true, for example `supportsFunctionCalling`, `supportsVision`, `supportsReasoning`, `supportsWebSearch`.
+
+Ids of models that aren't Venice's say where they are: `local:<server>/<model>`, `cli:<tool>`, `cli:<tool>/<model>` and `apple:on-device`. They go wherever a model id goes. `source` names the server or tool. `models.list` holds them from the last `engines.refresh`.
+
+### Engines on this Mac
+| cmd | args | value |
+|---|---|---|
+| `engines.refresh` **async** | | `{servers: [Server], helper: Helper, apple, models: [Model]}` |
+| `engines.add_server` | `{name?, url}` | `Settings`; only for this Mac or a private network |
+| `engines.remove_server` | `{id}` | `Settings` |
+| `helper.link` **async** | `{code}` | as `engines.refresh`; the code comes from `vincennes helper` |
+| `helper.unlink` | | `{}` |
+| `helper.mcp` **async** | | `{servers: [{name, about, tools, error?}], tools: [...]}` |
+| `apple.status` | `{available, reason?, context_tokens?}` | `{}`; the shell says whether Apple's model can be used |
+| `apple.piece` | `{request, text?, done?, error?}` | `{wanted}`; false means that nobody waits for more |
+| `gateway.status` | | `{on, url, openai_url, mcp_url, token}` |
+| `gateway.renew` **async** | | as `gateway.status`, with a new token |
+
+`Server`: `{id, name, url, running, models, own}`. `Helper`: `{linked, running, version?, contained?, clis: [{id, name, version, path, models, works}], servers}`. `works` means that the tool can work in a folder, and `contained` that commands can run in a sandbox.
+
+Apple's model can be reached only from Swift. The core emits `apple.request {request, system, prompt, temperature?}` and the shell answers with `apple.piece` until `done`.
+
+### Boosts
+`Boost`: `{on: false, standards: true, auto_skills: true, skills: [id], memory: true, knowledge: true, shelves: [id]}`. It adds to the instructions of a request: how to answer well, up to three skills that fit it, what is remembered, and passages from the person's documents. What was added is told as `used: [{kind: "skill"|"memory"|"knowledge", id, title}]`.
+
+| cmd | args | value |
+|---|---|---|
+| `boost.compose` | `{text, boost?}` | `{text, system, used, tokens}`; `text` is one message to paste |
+| `boost.rewrite` **async** | `{text, model?}` | `{text, model}`; a model makes the request clearer |
+| `answer.check` | `{text}` | `{findings: [{id, title, fix}], follow_up?}`; rules only |
+| `answer.critique` **async** | `{request?, text, model?}` | the same with `{model, model_name, score, problems: [{what, fix}]}` |
+| `skill.list` / `skill.save` / `skill.delete` | / `{id?, title, about, body}` / `{id}` | `[Skill]` / `Skill` / `{}`; `body` may be a whole SKILL.md |
+| `memory.list` / `memory.save` / `memory.delete` | / `{id?, text, always?}` / `{id}` | `[Memory]` / `Memory` / `{}` |
+| `shelf.list` / `shelf.save` / `shelf.delete` | / `{id?, title, files: {path: text}}` / `{id}` | `[Shelf]` / `Shelf` / `{}` |
+| `shelf.remove_file` | `{id, path}` | `Shelf` |
+| `shelf.search` | `{query, shelves?}` | the closest passages |
+
+`Skill`: `{id, title, about, body, builtin}`. `Memory`: `{id, text, always, source}`. `Shelf`: `{id, title, files: [{path, bytes}]}`.
 
 ### Chats
 | cmd | args | value |
@@ -66,8 +105,8 @@ All times are RFC 3339 UTC strings. Ids are opaque strings. Absent optional fiel
 | `chat.branch` | `{id, message}` | `Chat` holding everything up to and including that message |
 | `chat.export` | `{id}` | `{markdown}` |
 
-`ChatOptions`: `{temperature?, max_output_tokens?, reasoning_effort?, web_search: "off"|"auto"|"on", character_slug?}`
-`Message`: `{id, role: "user"|"assistant", text, reasoning, status: "streaming"|"done"|"stopped"|"failed", error?, model?, usage?, cost_usd?, citations: [{title,url}], attachments: [Attachment], artifacts: [artifact_id], created_at}`
+`ChatOptions`: `{temperature?, max_output_tokens?, reasoning_effort?, web_search: "off"|"auto"|"on", character_slug?, boost?: Boost, tools?: [ToolName], folder?}`. With tools, an agent answers: its run is named in the message, and `run.approve` answers its questions.
+`Message`: `{id, role: "user"|"assistant", text, reasoning, status: "streaming"|"done"|"stopped"|"failed", error?, model?, usage?, cost_usd?, citations: [{title,url}], attachments: [Attachment], artifacts: [artifact_id], used?, run?, created_at}`
 `Attachment`: `{name, mime, data_base64}` on the way in, `{name, mime, bytes}` on the way out. Images go as `image_url` data URLs, text files inline, other files as `file` parts. 20 MB in total.
 `Chat`: `{id, title, model, system, options, pinned, created_at, updated_at, messages: [Message]}`; `ChatSummary` has no messages but has `preview`.
 
@@ -79,21 +118,26 @@ When an assistant message finishes, its runnable code blocks become artifacts (s
 `run.start {spec}` returns `Run`. Other commands: `run.list` gives `[RunSummary]`, `run.get {id}` gives `Run`, `run.cancel {id}`, `run.delete {id}` and `run.approve {run, approval, decision: "once"|"always_this_run"|"deny"}` each give `{}`.
 
 `Spec` is one of
-- `{type:"arena", prompt, system?, models:[2..6], judge_model?}`: same prompt to every model at once. With a judge, answers are shown to it unlabelled and in shuffled order.
-- `{type:"agent", goal, model, tools:[ToolName], limits?}`: one agent with tools.
-- `{type:"crew", goal, members:[{name, role, model, tools:[ToolName]}], mode:"relay"|"panel", limits?}`: `relay` hands each member the work so far; `panel` runs all but the last at once and the last merges.
+- `{type:"arena", prompt, system?, models:[2..6], judge_model?, boost?}`: same prompt to every model at once. With a judge, answers are shown to it unlabelled and in shuffled order.
+- `{type:"agent", goal, model, tools:[ToolName], boost?, folder?, limits?}`: one agent with tools.
+- `{type:"crew", goal, members:[{name, role, model, tools:[ToolName]}], mode:"relay"|"panel", folder?, limits?}`: `relay` hands each member the work so far; `panel` runs all but the last at once and the last merges.
 - `{type:"build", goal, model, reviewer_model?, artifact?, max_rounds?:4, limits?}`: write an artifact, test it in the Lab, repair it with the real failure report, stop when it passes or rounds run out.
+- `{type:"fuse", prompt, system?, models:[2..6], lead_model, boost?, limits?}`: each model answers from its own angle, and the lead writes one answer from the best of them.
+- `{type:"refine", prompt, system?, answer?, model, critic_model?, rounds?, boost?, limits?}`: write, check by rule, criticise, rewrite. The version with the best score is the result.
+- `{type:"proof", prompts:[1..8], model, judge_model, boost?, limits?}`: the same prompts with and without the boost, judged without names and in both orders.
+- `{type:"code", goal, folder, model:"cli:...", check?, reviewer_model?, max_rounds?, limits?}`: a command-line tool works in a folder, `check` is run, and a failure goes back to the tool.
 
-`ToolName`: `web_search`, `read_page`, `write_file`, `read_file`, `list_files`, `test_artifact`, `make_image`.
+`ToolName`: `web_search`, `read_page`, `write_file`, `read_file`, `list_files`, `test_artifact`, `make_image`, `calculate`, `recall`, `remember`, `look_up`, `ask_model`, and with the helper `list_disk`, `read_disk`, `find_disk`, `write_disk`, `edit_disk`, `run_command` (all six need a `folder`) and `mcp_tools`.
+A model that can't call tools is told in words how to ask for one, and its text is read for the call.
 `Limits`: `{max_steps: 24, max_output_tokens: 60000, max_usd: <settings.run_limit_usd>}`
 
-`Run`: `{id, spec, title, status: "running"|"waiting"|"done"|"stopped"|"failed", reason?, lanes:[Lane], result?, artifact?, usage:{input_tokens, output_tokens, cost_usd, unpriced_calls}, approvals:[Approval], created_at, updated_at}`
+`Run`: `{id, spec, title, status: "running"|"waiting"|"done"|"stopped"|"failed", reason?, lanes:[Lane], result?, artifact?, usage:{input_tokens, output_tokens, cost_usd, unpriced_calls}, approvals:[Approval], origin:"person"|"chat"|"relay", created_at, updated_at}`. `run.list` leaves out those of a chat or a relay.
 `Lane`: `{id, name, model, status, steps:[Step]}`; `Step`: `{id, kind:"think"|"say"|"tool"|"test"|"note", title, text, detail?, status:"running"|"done"|"failed"|"waiting", started_at, ended_at?}`
-`Approval`: `{id, lane, tool, summary, cost_usd?, host?, state:"open"|"approved"|"denied"}`
+`Approval`: `{id, lane, tool, summary, cost_usd?, host?, detail?, once_only, state:"open"|"approved"|"denied"}`. `detail` holds the whole command, change or arguments. With `once_only`, `always_this_run` counts for this one time.
 
 Events: `run.updated {run: Run}` on structural change (at most 10 a second, last one always sent), `run.delta {run, lane, step, text}`.
 
-`web_search` asks before each search, `read_page` before a page on a host that has no answer yet, and `make_image` before each image unless its price is $0. "Allow for this run" (`always_this_run`) stops the questions for the rest of the run: for that tool, or for `read_page` only for that host. Refusing a host also holds for the rest of the run. Everything else in the list is free of side effects outside the app.
+`web_search` asks before each search, `read_page` before a page on a host that has no answer yet, and `make_image` before each image unless its price is $0. "Allow for this run" (`always_this_run`) stops the questions for the rest of the run: for that tool, or for `read_page` only for that host. Refusing a host also holds for the rest of the run. `remember`, `write_disk`, `edit_disk`, `run_command` and `mcp_tools` ask too. While a run may read a folder, whatever could carry its contents away (`web_search`, `read_page`, `make_image`, `mcp_tools`, and `ask_model` for a model that isn't on this Mac) asks every time. Everything else in the list is free of side effects outside the app.
 Searching and reading are not in Venice's model catalogue, so each counts as $0.01 (`cost_usd` in the `Approval`) and also in `unpriced_calls`.
 
 **Money.** The limits of a run and of the day include the calls that are running now. An image, a lookup or another media call reserves its price before it is sent. A call stopped midway is still counted: a chat with its input and what arrived, any other call with its full price. A text model without a listed price is held to the limits, and recorded in `cost_usd`, at the dearest text price in the catalogue, or at $15 per million input and $75 per million output tokens if the catalogue has none; the call is also counted in `unpriced_calls`.
@@ -130,13 +174,16 @@ An agent or build run that needs a test emits `lab.request {request, artifact, v
 The core prepares prompts. The person pastes, presses Send on Venice's page and copies the answer. Nothing is sent for them.
 | cmd | args | value |
 |---|---|---|
-| `relay.start` | `{kind:"build"|"steps", goal, steps?:[{title, prompt}]}` | `Relay` |
+| `relay.start` | `{kind:"build"|"steps"|"agent", goal, steps?:[{title, prompt}], boost?, tools?, folder?}` | `Relay` |
 | `relay.get` / `relay.list` / `relay.delete` | | |
 | `relay.sent` | `{id}` | `Relay`: the person pasted it |
 | `relay.capture` | `{id, text}` | `Relay`: takes the copied answer; for `build`, makes or updates the artifact |
+| `relay.again` | `{id, prompt}` | `Relay`: one more message, after an `agent` relay has ended |
 | `relay.tested` | `{id, verdict}` | `Relay`: finishes or prepares the repair prompt |
 
-`Relay`: `{id, kind, goal, state:"ready"|"waiting_copy"|"testing"|"done", step, steps:[{title, prompt, answer?}], artifact?, round, created_at}`
+`Relay`: `{id, kind, goal, state:"ready"|"waiting_copy"|"testing"|"working"|"done", step, steps:[{title, prompt, answer?}], artifact?, round, tools?, folder?, run?, check?, created_at}`
+
+An `agent` relay is one question with a boost and tools. The first message says how to ask for a tool. When the copied answer asks for one, the state is `working` while `run` uses it, and `relay.updated {relay}` tells that the next message is ready to paste. An answer without a request ends the relay, with `check` as in `answer.check`.
 
 ### Media
 All async. Video and music start only after the shell has shown the price and the person confirmed it: `confirmed_usd` must be at least a fresh quote, else `limit`, and without a quote nothing starts. The other calls are paid too, except `media.quote` and `media.styles`, and start at once, within the daily limit.
@@ -162,3 +209,25 @@ Not async: `media.list {kind?}` gives `[Asset]`, `media.delete {id}`, `job.list`
 
 ### Navigation policy
 `nav.decide {url, kind:"main"|"popup"|"frame"|"download", from?}` gives `{action:"allow"|"external"|"block", trust:"venice"|"signin"|"other"|"none", host}`.
+
+## The helper
+
+`Contents/Helpers/vincennes`, started by the person as `vincennes helper`, listens on `127.0.0.1:47615` and wants `Authorization: Bearer <token>` on every request. The pairing code holds the port and the token. Its answers are JSON, and errors are `{"error": "..."}`.
+
+| Path | What it does |
+|---|---|
+| `/status` | Version, tools found, whether commands can be contained |
+| `/app` | The app tells it the gateway's address, for the person's other programs |
+| `/cli/chat` | Asks a command-line tool one question, in an empty folder |
+| `/cli/work` | Lets a tool work in a folder |
+| `/run` | Runs one command, without a shell, in the sandbox |
+| `/fs/list`, `/fs/read`, `/fs/find`, `/fs/write` | Files in the folder of the run |
+| `/git/diff` | What changed in the folder |
+| `/mcp/list`, `/mcp/call` | The person's own MCP servers |
+
+## The gateway
+
+Off until the person turns it on. It listens on `127.0.0.1:18364` and wants the token from `gateway.status`.
+
+- `GET /v1/models` and `POST /v1/chat/completions` speak OpenAI's shape, streamed or not. `+boost` after a model's name boosts it.
+- `POST /mcp` is an MCP server, for clients of the 2026-07-28 revision and of those before it. Its tools are `list_models`, `ask_model`, `fuse_answers`, `refine_answer`, `check_answer`, `boost_prompt`, `recall` and `search_documents`.

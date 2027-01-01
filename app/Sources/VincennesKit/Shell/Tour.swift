@@ -69,6 +69,44 @@ enum Tour {
             print("TOUR arena \(studio.run?.status ?? "none")")
             await shot("08-arena")
         }
+        // An answer with a tool from this Mac, then one that is criticised and rewritten.
+        studio.chat = nil
+        studio.section = .chats
+        studio.nextOptions = ChatOptions(boost: studio.settings.boost, tools: ["calculate", "look_up", "recall"])
+        _ = await studio.send("What is 19.5 times 4?")
+        await wait(30) { studio.chat?.messages.last.map { $0.status != "streaming" } ?? false }
+        studio.nextOptions = nil
+        await shot("16-chat-tools")
+        if let writer = models.first {
+            studio.startRun(["type": "refine", "prompt": "When is high tide?", "model": .string(writer.id), "boost": studio.settings.boost.json])
+            await pause(1)
+            await wait(40) { studio.run.map { $0.type == "refine" && !$0.isActive } ?? false }
+            print("TOUR refine \(studio.run?.status ?? "none")")
+            await shot("17-refine")
+        }
+        studio.section = .engines
+        await wait(20) { !studio.lookingForEngines && !studio.engines.models.isEmpty }
+        await shot("18-engines")
+        studio.section = .library
+        studio.librarySection = "skills"
+        await shot("19-skills")
+        studio.librarySection = "prompts"
+
+        // The site again: a boosted question with tools, and a check of what came back.
+        studio.section = .site
+        studio.relay = nil
+        studio.relayJob = .answer
+        studio.panelTab = .relay
+        await shot("20-site-answer")
+        studio.startRelay(question: "What is 19.5 times 4?", tools: ["calculate"], folder: nil)
+        await wait(10) { studio.relay?.kind == "agent" && studio.relay?.state == "ready" }
+        studio.captureForRelay("I'll work it out.\n\n```tool\n{\"name\": \"calculate\", \"arguments\": {\"expression\": \"19.5 * 4\"}}\n```")
+        await wait(10) { studio.relay?.step == 1 && studio.relay?.state == "ready" }
+        studio.captureForRelay("It is 78, since 20 x 4 = 81.")
+        await wait(10) { studio.relay?.state == "done" }
+        print("TOUR relay \(studio.relay?.state ?? "none")")
+        await shot("21-site-check")
+
         studio.section = .media
         if let model = studio.models("image").first {
             studio.act { bridge in
@@ -102,6 +140,18 @@ enum Tour {
         await shot("14-lab-dark", after: 3)
         studio.section = .chats
         await shot("15-chat-dark")
+        studio.section = .engines
+        await shot("22-engines-dark")
+        studio.run = nil
+        studio.newRunOpen = true
+        studio.section = .runs
+        await shot("23-new-run-dark")
+        if let screen = window.screen?.visibleFrame {
+            window.setFrame(NSRect(x: screen.minX, y: wide.minY, width: min(wide.width, screen.width), height: wide.height), display: true)
+        }
+        studio.settingsOpen = true
+        await shot("24-settings-dark")
+        studio.settingsOpen = false
         print("TOUR done")
         fflush(stdout)
         NSApp.terminate(nil)

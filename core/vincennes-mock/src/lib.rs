@@ -1,5 +1,8 @@
 //! A local stand-in for the Venice API, for tests and for Practice mode.
 //!
+//! It also plays two model servers on this Mac: `/local/v1` in OpenAI's shape and `/ollama` in Ollama's.
+//! And under `/helper` it plays the Vincennes helper, with one command-line tool and one MCP server.
+//!
 //! It listens on 127.0.0.1 only and never opens a connection of its own.
 //!
 //! Failures can be chosen with [`MockHandle::fail_next`] or with these model ids:
@@ -231,7 +234,11 @@ async fn connection(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let response = if let Some(status) = failing {
         failure(status, &request)
-    } else if request.path == "/chat/completions" {
+    } else if request.path == "/ollama/api/chat" {
+        ollama(&request)
+    } else if matches!(request.path.as_str(), "/helper/cli/chat" | "/helper/cli/work") {
+        bytes("text/event-stream", helper_tool(&request.json()).into_bytes())
+    } else if matches!(request.path.as_str(), "/chat/completions" | "/local/v1/chat/completions") {
         match chat(&mut stream, &request, shared).await? {
             Some(response) => response,
             None => return Ok(()),
@@ -255,6 +262,42 @@ fn route(request: &Request, shared: &Shared) -> Response {
     let body = request.json();
     let text = |key: &str| body[key].as_str().unwrap_or("").to_owned();
     match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/local/v1/models") => ok(json!({"object": "list", "data": [
+            {"id": "local-small", "object": "model", "context_length": 32768}, {"id": "local-embed", "object": "model"}]})),
+        ("GET", "/ollama/v1/models") => {
+            ok(json!({"object": "list", "data": [{"id": "harbor:8b", "object": "model"}, {"id": "plain:1b", "object": "model"}]}))
+        }
+        ("GET", "/ollama/api/tags") => ok(json!({"models": [{"name": "harbor:8b"}, {"name": "plain:1b"}]})),
+        ("POST", "/ollama/api/show") => {
+            let can: &[&str] = if body["model"] == "harbor:8b" { &["completion", "tools", "vision", "thinking"] } else { &["completion"] };
+            ok(json!({"capabilities": can, "model_info": {"harbor.context_length": 131072}}))
+        }
+        ("POST", "/helper/status") => ok(json!({"version": "practice", "contained": true, "servers": [],
+            "clis": [{"id": "claude", "name": "Claude Code", "version": "practice", "path": "/practice/claude", "models": ["opus"], "works": true}]})),
+        ("POST", "/helper/app") => ok(json!({})),
+        ("POST", "/helper/mcp/list") => ok(json!({"servers": [{"name": "notes", "about": "practice", "tools": 1}],
+            "tools": [{"server": "notes", "name": "find_note", "description": "Finds a note.", "schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}]})),
+        ("POST", "/helper/mcp/call") => ok(json!({"text": "The boat leaves at 9.", "failed": false})),
+        ("POST", "/helper/fs/list") => ok(
+            json!({"entries": [{"path": "src", "kind": "folder"}, {"path": "src/tide.txt", "kind": "file", "bytes": 12}], "more": false}),
+        ),
+        ("POST", "/helper/fs/read") => ok(json!({"text": "    1  high tide\n", "lines": 1})),
+        ("POST", "/helper/fs/find") => ok(json!({"hits": [{"path": "src/tide.txt", "line": 1, "text": "high tide"}]})),
+        ("POST", "/helper/fs/write") if body["preview"] == true => {
+            ok(json!({"exists": true, "diff": "-high tide\n+low tide\n", "was": "12-a"}))
+        }
+        ("POST", "/helper/fs/write") => ok(json!({"saved": body["path"]})),
+        ("POST", "/helper/git/diff") => ok(json!({"diff": "-high tide\n+low tide\n"})),
+        ("POST", "/helper/run") => {
+            // The first check fails and the next ones pass, as after a repair.
+            let mut state = shared.state();
+            let runs = state.flaky.entry("helper-run".into()).or_default();
+            *runs += 1;
+            let passed = *runs > 1 || body["command"][0] == "true";
+            ok(
+                json!({"code": i32::from(!passed), "stdout": if passed { "all good\n" } else { "1 test failed: tide is high\n" }, "stderr": "", "timed_out": false}),
+            )
+        }
         ("GET", "/models") => ok(json!({"object": "list", "type": "all", "data": models()})),
         ("GET", "/api_keys/rate_limits") => {
             ok(json!({"data": {"accessPermitted": true, "balances": {"USD": 12.5, "DIEM": 3.0}, "rateLimits": []}}))
@@ -362,6 +405,52 @@ fn characters(query: &str) -> Value {
 
 fn magic_status(model: &str, prefix: &str) -> Option<u16> {
     model.strip_prefix(prefix)?.parse().ok()
+}
+
+/// One answer in Ollama's own stream: a JSON object to a line.
+fn ollama(request: &Request) -> Response {
+    let body = request.json();
+    if body["options"]["num_ctx"].as_u64().is_none() {
+        // The real one would cut the prompt without a word. Here it is an error, so that tests notice.
+        return Response {
+            status: 400,
+            mime: "application/json",
+            headers: String::new(),
+            body: br#"{"error":"num_ctx is missing"}"#.to_vec(),
+        };
+    }
+    let reply = replies::reply(&body);
+    let mut out = String::new();
+    for piece in pieces(&reply.reasoning) {
+        out.push_str(&format!("{}\n", json!({"message": {"role": "assistant", "content": "", "thinking": piece}, "done": false})));
+    }
+    for piece in pieces(&reply.text) {
+        out.push_str(&format!("{}\n", json!({"message": {"role": "assistant", "content": piece}, "done": false})));
+    }
+    for (name, arguments) in &reply.tool_calls {
+        let arguments: Value = serde_json::from_str(arguments).unwrap_or(json!({}));
+        out.push_str(&format!("{}\n", json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}, "done": false})));
+    }
+    out.push_str(&format!("{}\n", json!({"message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "stop", "prompt_eval_count": 11, "eval_count": 7})));
+    bytes("application/x-ndjson", out.into_bytes())
+}
+
+/// What the helper sends for a command-line tool.
+fn helper_tool(body: &Value) -> String {
+    let system = body["system"].as_str().unwrap_or("");
+    let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": body["prompt"]}]);
+    let text = if body["folder"].is_string() {
+        "I changed src/tide.txt.".to_owned()
+    } else {
+        replies::reply(&json!({"model": "cli", "messages": messages})).text
+    };
+    let mut out = String::new();
+    for piece in pieces(&text) {
+        out.push_str(&format!("data: {}\n\n", json!({"choices": [{"delta": {"content": piece}, "finish_reason": null}]})));
+    }
+    out.push_str(&format!("data: {}\n\n", json!({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 6}})));
+    out.push_str("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+    out
 }
 
 /// Answers a chat call. `None` when the reply was streamed.

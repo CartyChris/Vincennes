@@ -1,5 +1,7 @@
 //! What the person can change.
 
+use crate::boost::Boost;
+use crate::engines::{check_server, Server};
 use crate::error::{CoreError, Result};
 use crate::labserve::Network;
 use crate::nav;
@@ -27,6 +29,14 @@ pub struct Settings {
     pub web_search_default: WebSearch,
     pub include_venice_system_prompt: bool,
     pub home_url: String,
+    /// What new chats and site prompts are boosted with.
+    pub boost: Boost,
+    /// Who criticises answers. A free model is picked if this is empty.
+    pub critic_model: Option<String>,
+    /// Model servers besides those at the usual addresses.
+    pub local_servers: Vec<Server>,
+    /// Lets other programs on this Mac use Vincennes, with a token.
+    pub gateway: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +51,10 @@ impl Default for Settings {
             web_search_default: WebSearch::Off,
             include_venice_system_prompt: false,
             home_url: "https://venice.ai/".into(),
+            boost: Boost::full(),
+            critic_model: None,
+            local_servers: Vec::new(),
+            gateway: false,
         }
     }
 }
@@ -57,10 +71,20 @@ impl Settings {
                 None => return Err(CoreError::invalid("There is no setting with that name.")),
             }
         }
-        let new: Self = serde_json::from_value(all).map_err(|_| CoreError::invalid("That setting has a value it can't take."))?;
+        let mut new: Self = serde_json::from_value(all).map_err(|_| CoreError::invalid("That setting has a value it can't take."))?;
         for limit in [new.daily_limit_usd, new.run_limit_usd] {
             if !limit.is_finite() || !(0.0..=10_000.0).contains(&limit) {
                 return Err(CoreError::invalid("A spending limit must be between 0 and 10,000 dollars."));
+            }
+        }
+        if new.local_servers.len() > 20 {
+            return Err(CoreError::invalid("There can be 20 servers at most."));
+        }
+        let checked: Vec<Server> = new.local_servers.iter().map(|s| check_server(&s.name, &s.url)).collect::<Result<_>>()?;
+        new.local_servers.clear();
+        for server in checked {
+            if !new.local_servers.iter().any(|s| s.id == server.id) {
+                new.local_servers.push(server);
             }
         }
         let home = nav::decide(&new.home_url, nav::Kind::Main);
@@ -83,6 +107,20 @@ mod tests {
     }
 
     #[test]
+    fn servers_get_an_id_and_stand_once() {
+        let twice = json!([{"name": "Studio", "url": "http://localhost:1234"}, {"name": "Again", "url": "http://localhost:1234/v1/"}]);
+        let s = Settings::default().merged(json!({"local_servers": twice})).unwrap();
+        assert_eq!((s.local_servers.len(), s.local_servers[0].id.as_str()), (1, "localhost-1234-v1"));
+    }
+
+    #[test]
+    fn settings_from_an_older_version_still_open() {
+        let old = json!({"daily_limit_usd": 3.0, "home_url": "https://venice.ai/"});
+        let s: Settings = serde_json::from_value(old).unwrap();
+        assert!(s.daily_limit_usd == 3.0 && s.boost.on && !s.gateway);
+    }
+
+    #[test]
     fn bad_values_are_refused() {
         for bad in [
             json!({"daily_limit_usd": -1}),
@@ -91,6 +129,8 @@ mod tests {
             json!({"home_url": "https://venice.ai.evil.example/"}),
             json!({"home_url": "http://venice.ai/"}),
             json!({"nope": 1}),
+            json!({"local_servers": [{"name": "Far", "url": "https://api.example.com/v1"}]}),
+            json!({"boost": 5}),
             json!([1]),
         ] {
             assert!(Settings::default().merged(bad.clone()).is_err(), "{bad}");

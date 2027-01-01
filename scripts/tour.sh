@@ -6,7 +6,7 @@ mkdir -p dist/shots
 app=${1:-dist/Vincennes.app}
 "$app/Contents/MacOS/Vincennes" --practice --tour > dist/tour.log 2> dist/tour.err &
 pid=$!
-( sleep 420; kill $pid 2>/dev/null ) & guard=$!
+( sleep 600; kill $pid 2>/dev/null ) & guard=$!
 seen=0
 while kill -0 $pid 2>/dev/null; do
   while IFS= read -r line; do
@@ -18,4 +18,5 @@ while kill -0 $pid 2>/dev/null; do
 done
 kill $guard 2>/dev/null
 cat dist/tour.log; tail -40 dist/tour.err
-grep -q '^TOUR done' dist/tour.log && grep -q '^TOUR build done' dist/tour.log && grep -q '^TOUR arena done' dist/tour.log && [ "$(ls dist/shots | wc -l)" -ge 15 ]
+grep -q '^TOUR done' dist/tour.log && grep -q '^TOUR build done' dist/tour.log && grep -q '^TOUR arena done' dist/tour.log && [ "$(ls dist/shots | wc -l)" -ge 24 ] \
+  && grep -q '^TOUR refine done' dist/tour.log && grep -q '^TOUR relay done' dist/tour.log

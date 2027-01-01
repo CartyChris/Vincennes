@@ -9,6 +9,12 @@ final class Drafts {
     var goal = ""
     var relayGoal = ""
     var relaySteps = ["", ""]
+    var question = ""
+    var relayTools: Set<String> = ["calculate", "recall", "look_up"]
+    var relayFolder: String?
+    /// An answer copied from the site, to be checked.
+    var answer = ""
+    var answerRequest = ""
     /// One for each media tool.
     var media: [String: String] = [:]
 }
@@ -30,6 +36,7 @@ public struct RootView: View {
                 case .lab: LabView()
                 case .media: MediaView()
                 case .library: PromptsView()
+                case .engines: EnginesView()
                 }
             }
             .frame(minWidth: 760, minHeight: 520)
@@ -43,6 +50,22 @@ public struct RootView: View {
         .sheet(isPresented: $studio.settingsOpen) { SettingsView().environment(studio).tint(Theme.accent) }
         .task { await studio.start() }
         .onAppear(perform: watchClipboard)
+        .onChange(of: studio.handed, initial: true) {
+            guard let handed = studio.handed else { return }
+            studio.handed = nil
+            studio.settingsOpen = false
+            switch handed.use {
+            case .ask:
+                studio.chat = nil
+                drafts.message = handed.text
+                studio.section = .chats
+            case .check:
+                drafts.answer = handed.text
+                studio.section = .site
+                studio.panelTab = .check
+                studio.panelOpen = true
+            }
+        }
         // The palette would stay open behind the sheet.
         .onChange(of: studio.settingsOpen) { if studio.settingsOpen { studio.paletteOpen = false } }
         .onChange(of: studio.notice) {
@@ -61,7 +84,13 @@ public struct RootView: View {
         clipboard.judge = { [weak studio] text in
             guard let studio, let sniff: Sniff = try? studio.bridge?.callNow("artifact.sniff", ["text": .string(text)]) else { return nil }
             // During a relay any answer counts, even plain words.
-            if sniff.kind == nil, studio.relay?.state != "waiting_copy" { return nil }
+            if sniff.kind == nil, studio.relay?.state != "waiting_copy" {
+                // Plain words only when something in them is certainly wrong, so that a copy is rarely interrupted.
+                guard text.count > 80, let check: AnswerCheck = try? studio.bridge?.callNow("answer.check", ["text": .string(text)]),
+                      // Part of an answer may have been copied, so an abrupt end says nothing.
+                      let finding = check.findings.first(where: { ["arithmetic", "left_out", "repeats"].contains($0.id) }) else { return nil }
+                return ClipboardWatcher.Offer(text: text, kind: nil, title: nil, lines: sniff.lines, finding: finding.title)
+            }
             return ClipboardWatcher.Offer(text: text, kind: sniff.kind, title: sniff.title, lines: sniff.lines)
         }
         clipboard.start()
@@ -137,8 +166,9 @@ struct CommandPalette: View {
         list += [
             Item(id: "new-chat", title: "New API chat", detail: "⌘N", symbol: "square.and.pencil") { studio.chat = nil; studio.section = .chats },
             Item(id: "new-run", title: "New run", detail: "⇧⌘N", symbol: "plus") { studio.run = nil; studio.newRunOpen = true; studio.section = .runs },
-            Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.panelOpen = true },
+            Item(id: "relay", title: "Start a guided relay", detail: "Venice", symbol: "arrow.triangle.2.circlepath") { studio.section = .site; studio.panelTab = .relay; studio.relayJob = .build; studio.panelOpen = true },
             Item(id: "tab", title: "New Venice tab", detail: "⌘T", symbol: "plus.square.on.square") { studio.section = .site; studio.site.open() },
+            Item(id: "boosted", title: "Ask on Venice with a boost", detail: "Venice", symbol: "bolt.fill") { studio.section = .site; studio.panelTab = .relay; studio.relayJob = .answer; studio.panelOpen = true },
             Item(id: "clip", title: "Test the code on the clipboard", detail: "Artifact Lab", symbol: "testtube.2") {
                 studio.labFromText(NSPasteboard.general.string(forType: .string) ?? "", source: ["type": "manual"], inPanel: false)
             },

@@ -223,18 +223,20 @@ private struct PillFill: ViewModifier {
 /// Appears when code is copied from Venice's page.
 struct ClipboardOffer: View {
     @Environment(Studio.self) private var studio
+    @Environment(Drafts.self) private var drafts
     var body: some View {
         if let offer = studio.clipboard.offer {
             let relay = studio.relay?.state == "waiting_copy"
             HStack(spacing: 12) {
-                Image(systemName: relay ? "arrow.triangle.2.circlepath" : "testtube.2").foregroundStyle(Theme.accent)
+                Image(systemName: relay ? "arrow.triangle.2.circlepath" : offer.finding == nil ? "testtube.2" : "checkmark.shield").foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(relay ? "Use this as Venice's answer?" : "You copied \(offer.kind.map(Self.name) ?? "code")").fontWeight(.medium)
-                    Text("\(offer.title.map { "\($0), " } ?? "")\(offer.lines) lines").font(.caption).foregroundStyle(Theme.quiet).lineLimit(1)
+                    Text(relay ? "Use this as Venice's answer?" : offer.finding != nil ? "This answer has a fault" : "You copied \(offer.kind.map(Self.name) ?? "code")").fontWeight(.medium)
+                    Text((relay ? nil : offer.finding) ?? "\(offer.title.map { "\($0), " } ?? "")\(offer.lines) lines").font(.caption).foregroundStyle(Theme.quiet).lineLimit(1)
                 }
-                Button(relay ? "Use it" : "Test in Lab") {
+                Button(relay ? "Use it" : offer.finding != nil ? "See the fix" : "Test in Lab") {
                     studio.clipboard.offer = nil
                     if relay { studio.captureForRelay(offer.text) }
+                    else if offer.finding != nil { drafts.answer = offer.text; studio.panelTab = .check; studio.panelOpen = true }
                     else { studio.labFromText(offer.text, source: ["type": "site"], inPanel: true) }
                 }.primaryAction()
                 Button("Dismiss", systemImage: "xmark") { studio.clipboard.offer = nil }.quietIcon("Dismiss")

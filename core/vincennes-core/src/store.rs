@@ -139,6 +139,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove(&self, key: &str) -> Result<()> {
+        self.db().execute("DELETE FROM kv WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     // Documents: runs, relays, jobs, assets and prompts --------------------------------------------
 
     /// `body` needs `id` and `created_at`.

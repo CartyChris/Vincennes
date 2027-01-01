@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// Notices code the person copies from Venice's page and offers to test it.
+/// Notices code the person copies from Venice's page and offers to test it, or a fault in words they copy.
 ///
 /// It looks only while Vincennes is in front with the site focused, only at new copies, and
 /// keeps nothing until the person presses the button.
@@ -12,6 +12,8 @@ final class ClipboardWatcher {
         var kind: String?
         var title: String?
         var lines: Int
+        /// What is certainly wrong in an answer that isn't code.
+        var finding: String?
     }
 
     var offer: Offer?

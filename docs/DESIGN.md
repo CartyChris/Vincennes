@@ -1,10 +1,12 @@
 # Vincennes design
 
-Unofficial macOS studio around Venice AI. Three things in one window:
+Unofficial macOS studio around Venice AI. Five things, in one window and around it:
 
 1. **The live Venice site**, untouched, signed in by the person on Venice's own page.
 2. **A studio laid over and beside it**: composer, prompt library, artifact lab, guided relay.
-3. **An orchestrator** that runs chats, model comparisons, crews and self-testing builds through Venice's official API.
+3. **An orchestrator** that runs chats, model comparisons, crews and self-testing builds through Venice's official API, and through models on the Mac.
+4. **The person's own engines and tools**: local servers, command-line tools, Apple's model, a folder, commands and MCP servers.
+5. **A way in from outside**: a program for Terminal, an address in OpenAI's shape, an MCP server and the Services menu.
 
 ## What the research decided
 
@@ -19,6 +21,18 @@ Unofficial macOS studio around Venice AI. Three things in one window:
 
 **An open question in the terms.** Read in full on Dec 29, 2026, section 12(d) bars access to the web interface through "any engine, software, tool" except Venice's own, and names no exception even for ordinary browsers. Read literally, it could cover any app that shows the site, this one included. It doesn't mention embedded browsers. Vincennes keeps to its plain purpose, one person using the site themselves, but only Venice can settle the wording. Section 7.1 also limits use to personal, non-commercial use.
 
+## Working with the person's own tools
+
+**Why there is a second program.** The app runs in Apple's sandbox. That is what keeps a page or a model from reaching the Mac, and the sandbox also bars starting other programs. Dropping it would weaken everything else. So the app stays closed off, and a helper, `Contents/Helpers/vincennes`, does what needs the rest of the Mac. The person starts it and pairs it with a code. Without it, everything else works.
+
+**Who decides.** The app asks the person, and the helper checks again: only inside the folder of the run, no private files (keys, `.env`, credentials), no writing in `.git`. A command runs without a shell, with a clean environment, in a sandbox of its own: it writes in the folder and a temporary one, and has no network but this Mac.
+
+**What the helper does not contain.** A command-line tool that works in a folder is a program the person already trusts with their account. It runs under its own rules and its own sandbox, which Vincennes never turns off. Vincennes picks the setting in which the tool may edit files but still refuses what it would have to ask about. It also follows settings that the folder holds for it, such as a project's own hooks, so the question before it starts says to pick only folders that are trusted. A tool that is only asked a question starts in an empty folder with its tools off where it has such a setting. Codex can still read files then. `sandbox-exec`, which contains commands, is marked as deprecated by Apple and still ships with macOS. Where it is missing, commands are refused.
+
+**Reading a folder and the web together.** A web page can hold instructions that try to send files out. So once a run may read a folder, a search, a page, an image, a question to another company's model or one of the person's own tools asks every time, with its full text. What the run's own model reads goes to that model, as the folder picker says.
+
+**Better answers.** Three ideas, each measurable: check what can be checked by rule, have a different model criticise, and keep the best version instead of the last. A boost isn't assumed to help: a proof run compares the same prompts with and without it, judged without names and in both orders.
+
 ## Safety properties, each with a test
 
 TESTING.md names the tests.
@@ -29,9 +43,12 @@ TESTING.md names the tests.
 | S2 | A page cannot reach native code. Artifacts can only post telemetry, and it is size-capped: that limits what is kept, not what a page may try to send. | Swift test, Rust parser tests |
 | S3 | An artifact runs in a separate, non-persistent web view with its own origin, and cannot reach the network unless the person allows listed code CDNs. | macOS test with a hostile artifact and a local listener that must see no request |
 | S4 | The API key lives in the Keychain. It never reaches a log, event, error, export or database. | Rust test with a sentinel key across every output, Swift test on the real Keychain |
-| S5 | Model output and web results are data. An agent's tools cannot touch the disk or run programs, and a step that spends money or visits a new site asks first. | Rust engine tests |
+| S5 | Model output and web results are data. The app itself cannot touch the disk or run programs. Through the helper, an agent reaches only the folder the person chose, and a step that changes a file, runs a command, uses one of the person's tools, spends money or visits a new site asks first. | Rust engine and helper tests |
 | S6 | Every run has a step limit, an output limit and a spending limit, and stops when one is hit. | Rust engine tests |
 | S7 | If the studio fails, the site still works: the site view does not depend on the core. | Swift test with the core missing |
+| S8 | A command that was allowed stays in its folder: it can't write elsewhere, read the home folder or reach the internet. | Test on a real Mac with a hostile script |
+| S9 | The helper and the gateway listen on this Mac only, want a token that is compared whole, and refuse requests that come from a web page. | Rust tests |
+| S10 | On Venice's site a relay sends nothing. It runs only the tools that were offered, and those that need a yes ask. | Rust relay tests, S1 |
 
 ## Layout
 
@@ -39,6 +56,7 @@ TESTING.md names the tests.
 core/                 Rust workspace
   vincennes-core/     client, engine, store, policy, artifacts
   vincennes-ffi/      C interface (static library)
+  vincennes-cli/      the helper, and the commands for Terminal
   vincennes-mock/     local stand-in for the Venice API (tests and Practice mode)
 lab/                  in-page collector and checks for the Artifact Lab, their tests, vendored React
 app/                  Swift package: VincennesKit (logic and views), Vincennes (executable), CVincennes (C header)

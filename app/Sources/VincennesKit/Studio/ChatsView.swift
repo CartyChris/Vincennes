@@ -74,12 +74,15 @@ private struct ChatDetail: View {
                     .onChange(of: chat.messages.count) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
                 }.id(chat.id) // Another chat starts at its own end.
             } else {
-                EmptyState(symbol: "bubble.left.and.bubble.right", title: "Chat through Venice's API",
-                           text: studio.hasKey ? "Pick any Venice model, attach files, and send code straight to the Lab." : "Add your Venice API key to chat here. The Venice tab works without one.") {
-                    if !studio.hasKey { Button("Add API key") { studio.settingsOpen = true }.keyboardShortcut(.defaultAction).primaryAction() }
+                EmptyState(symbol: "bubble.left.and.bubble.right", title: studio.hasKey || !studio.canAsk ? "Chat through Venice's API" : "Chat with a model on this Mac",
+                           text: studio.canAsk ? "Pick any model, give it tools or a folder, attach files, and send code straight to the Lab." : "Add your Venice API key, or start a model on this Mac. The Venice tab works without either.") {
+                    if !studio.canAsk {
+                        Button("Add API key") { studio.settingsOpen = true }.keyboardShortcut(.defaultAction).primaryAction()
+                        Button("Use a model on this Mac") { studio.section = .engines }
+                    }
                 }
             }
-            if studio.hasKey || studio.chat != nil { ChatComposer() }
+            if studio.canAsk || studio.chat != nil { ChatComposer() }
         }
     }
 
@@ -87,11 +90,17 @@ private struct ChatDetail: View {
         HStack {
             Text(chat.title).font(.title3.weight(.semibold)).lineLimit(1).help(chat.title)
             Spacer()
-            Text("API chat").font(.callout).foregroundStyle(Theme.quiet).help("This chat uses your API key. It doesn't appear on Venice's site.")
+            Text(isFree(chat) ? "On this Mac" : "API chat").font(.callout).foregroundStyle(Theme.quiet)
+                .help(isFree(chat) ? "This chat doesn't use your Venice key." : "This chat uses your API key. It doesn't appear on Venice's site.")
             Button("Chat settings", systemImage: "slider.horizontal.3") { optionsOpen.toggle() }.quietIcon("Chat settings")
                 .popover(isPresented: $optionsOpen, arrowEdge: .bottom) { ChatSettings(chat: chat).frame(width: 340) }
             Button("Export", systemImage: "square.and.arrow.up") { export(chat) }.quietIcon("Export as Markdown")
         }.padding(.leading, 20).padding(.trailing, 12).frame(height: 44)
+    }
+
+    private func isFree(_ chat: Chat) -> Bool {
+        let model = chat.model ?? studio.settings.defaultModel
+        return studio.models.first { $0.id == model }?.isFree ?? false
     }
 
     private func export(_ chat: Chat) {
@@ -145,6 +154,8 @@ private struct MessageView: View {
     var message: Message
     var isLast: Bool
     @State private var showThinking = false
+    @State private var check: AnswerCheck?
+    @State private var checking = false
 
     var body: some View {
         if message.role == "user" {
@@ -171,11 +182,14 @@ private struct MessageView: View {
                         studio.labFromText("```\(language)\n\(code)\n```", source: ["type": "chat", "message": .string(message.id)], inPanel: false)
                     }
                 }
+                if let id = message.run { AnswerRun(id: id, live: message.status == "streaming") }
                 if let error = message.error {
                     Label { VStack(alignment: .leading) { Text(error.message); if let hint = error.hint { Text(hint).foregroundStyle(Theme.quiet) } } } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn) }.card(padding: 10)
                 }
                 ForEach(message.artifacts, id: \.self) { id in ArtifactChip(id: id) }
                 if !message.citations.isEmpty { sources }
+                if let used = message.used { UsedLine(used: used) }
+                if let check { checked(check) }
                 if message.status != "streaming" { footer }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -194,11 +208,38 @@ private struct MessageView: View {
         HStack(spacing: 4) {
             Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string) }.quietIcon("Copy this answer")
             Button("Branch from here", systemImage: "arrow.triangle.branch") { branch() }.quietIcon("Start a new chat from here")
+            Button("Check this answer", systemImage: "checkmark.shield") { criticise() }.quietIcon("Have another model look for mistakes").disabled(checking)
+            if checking { ProgressView().controlSize(.mini) }
             if isLast { Button("Try again", systemImage: "arrow.clockwise") { retry() }.quietIcon("Try again") }
             if message.status == "stopped" { Text("Stopped").foregroundStyle(Theme.quiet) }
             Spacer()
             if let cost = message.costUsd { Text(Format.usd(cost)).foregroundStyle(Theme.quiet).help("What this answer cost") }
         }.font(.callout).padding(.leading, -6)
+    }
+
+    private func checked(_ check: AnswerCheck) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CheckResult(check: check)
+            HStack {
+                if isLast, let next = check.followUp {
+                    Button("Ask for the fixes") {
+                        self.check = nil
+                        Task { _ = await studio.send(next) }
+                    }
+                }
+                Button("Close") { self.check = nil }
+            }.controlSize(.small)
+        }.card(padding: 12)
+    }
+    private func criticise() {
+        let messages = studio.chat?.messages ?? []
+        let place = messages.firstIndex { $0.id == message.id } ?? 0
+        let asked = messages.prefix(place).last { $0.role == "user" }?.text ?? ""
+        checking = true
+        studio.act { bridge in
+            defer { checking = false }
+            check = try await bridge.callAsync("answer.critique", ["request": .string(asked), "text": .string(message.text)])
+        }
     }
 
     private func branch() {
@@ -215,6 +256,30 @@ private struct MessageView: View {
             let fresh: Chat = try await bridge.call("chat.get", ["id": .string(id)])
             if studio.chat?.id == id { studio.chat = fresh }
         }
+    }
+}
+
+/// What an answer with tools is doing, and what it asks for.
+private struct AnswerRun: View {
+    @Environment(Studio.self) private var studio
+    var id: String
+    var live: Bool
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let run = studio.sideRuns[id] {
+                let steps = run.lanes.flatMap(\.steps).filter { $0.kind != "say" && $0.kind != "think" }
+                if !steps.isEmpty {
+                    DisclosureGroup(isExpanded: Binding(get: { open || live }, set: { open = $0 })) {
+                        VStack(alignment: .leading, spacing: 12) { ForEach(steps) { StepRow(step: $0) } }.padding(.top, 8)
+                    } label: { Text(steps.count == 1 ? "1 step" : "\(steps.count) steps").font(.callout).foregroundStyle(Theme.quiet) }
+                }
+                ForEach(run.approvals.filter { $0.state == "open" }) { approval in
+                    ApprovalCard(approval: approval, run: run.id).clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+                }
+            }
+        }
+        .onAppear { studio.loadSideRun(id) }
     }
 }
 
@@ -243,6 +308,7 @@ private struct ChatComposer: View {
     @Environment(Drafts.self) private var drafts
     @State private var picking = false
     @State private var sending = false
+    @State private var saving: Task<Void, Never>?
     @State private var model: String?
 
     private var streaming: Bool { studio.chat?.messages.last?.status == "streaming" }
@@ -257,6 +323,11 @@ private struct ChatComposer: View {
             HStack(spacing: 12) {
                 Button("Attach", systemImage: "paperclip") { picking = true }.quietIcon("Attach files")
                 ModelMenu(selection: Binding(get: { studio.chat?.model ?? model }, set: { choose($0) })).labelsHidden().fixedSize()
+                BoostMenu(boost: Binding(get: { options.boost }, set: { value in change { $0.boost = value } }))
+                ToolMenu(
+                    tools: Binding(get: { Set(options.tools ?? []) }, set: { value in change { $0.tools = value.sorted() } }),
+                    folder: Binding(get: { options.folder }, set: { value in change { $0.folder = value } })
+                )
                 Spacer()
                 if streaming {
                     Button("Stop", systemImage: "stop.fill") { if let id = studio.chat?.id { studio.act { try await $0.run("chat.stop", ["id": .string(id)]) } } }.keyboardShortcut(".", modifiers: .command)
@@ -273,6 +344,23 @@ private struct ChatComposer: View {
         .dropDestination(for: URL.self) { urls, _ in urls.forEach(add); return !urls.isEmpty }
     }
 
+    private var options: ChatOptions {
+        studio.chat?.options ?? studio.nextOptions ?? ChatOptions(webSearch: studio.settings.webSearchDefault, boost: studio.settings.boost)
+    }
+    /// A folder and its tools change together, so each change starts from the newest options.
+    private func change(_ edit: (inout ChatOptions) -> Void) {
+        var changed = options
+        edit(&changed)
+        if studio.chat == nil { studio.nextOptions = changed; return }
+        studio.chat?.options = changed
+        // A folder brings its tools, as two changes. They are saved as one.
+        let id = studio.chat?.id
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            if !Task.isCancelled, studio.chat?.id == id { studio.updateChat(["options": changed.json]) }
+        }
+    }
     private func choose(_ id: String?) {
         model = id
         if studio.chat != nil { studio.updateChat(["model": .optional(id)]) }
@@ -289,7 +377,11 @@ private struct ChatComposer: View {
         drafts.message = ""
         drafts.files = []
         Task {
-            if studio.chat == nil, let model, let bridge = studio.bridge { studio.chat = try? await bridge.call("chat.create", ["model": .string(model)]) }
+            if studio.chat == nil, let model, let bridge = studio.bridge {
+                var arguments: [String: JSONValue] = ["model": .string(model)]
+                if let options = studio.nextOptions { arguments["options"] = options.json }
+                studio.chat = try? await bridge.call("chat.create", .object(arguments))
+            }
             if await !studio.send(message, attachments: attached) { drafts.message = message; drafts.files = attached }
             sending = false
         }

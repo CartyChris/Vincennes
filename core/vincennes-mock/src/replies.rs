@@ -85,6 +85,54 @@ fn judge(prompt: &str) -> Reply {
     say(format!("```json\n{}\n```", json!({"ranking": labels, "reasons": reasons})))
 }
 
+/// Finds one problem in a first answer and none in a corrected one.
+fn critic(prompt: &str) -> Reply {
+    let better = prompt.contains("Corrected: ");
+    let verdict = if better {
+        json!({"score": 94, "problems": []})
+    } else {
+        json!({"score": 61, "problems": [{"what": "It never says when high tide is.", "fix": "Name the hour."}]})
+    };
+    say(verdict.to_string())
+}
+
+/// Prefers the answer that was written with the standards in front, wherever it stands.
+fn duel(prompt: &str) -> Reply {
+    let (first, second) = prompt.split_once("### Answer 2").unwrap_or((prompt, ""));
+    let good = |t: &str| t.contains("Checked twice.");
+    let better = match (good(first), good(second)) {
+        (true, false) => "1",
+        (false, true) => "2",
+        _ => "same",
+    };
+    say(json!({"better": better, "why": "It was checked."}).to_string())
+}
+
+/// Uses each tool that was described in words once, the way a model without tool calls does.
+fn by_text(system: &str, messages: &[Value]) -> Option<Reply> {
+    let offered: Vec<&str> = system.split("TOOLS (").nth(1)?.lines().filter_map(|l| l.strip_prefix("- ")?.split('(').next()).collect();
+    // A command-line tool gets the whole conversation as one text, so what was said may stand anywhere.
+    let said: String = messages.iter().filter(|m| m["role"] != "system").map(content_text).collect();
+    let args = |name: &str| match name {
+        "calculate" => json!({"expression": "19.5 * 4"}),
+        "remember" => json!({"fact": "Prefers morning boats."}),
+        "recall" | "look_up" => json!({"query": "boats"}),
+        "ask_model" => json!({"question": "When is high tide?"}),
+        "read_disk" => json!({"path": "src/tide.txt"}),
+        "find_disk" => json!({"text": "tide"}),
+        "write_disk" => json!({"path": "src/tide.txt", "content": "low tide\n"}),
+        "edit_disk" => json!({"path": "src/tide.txt", "old": "high", "new": "low"}),
+        "run_command" => json!({"command": ["npm", "test"]}),
+        name if name.starts_with("mcp__") => json!({"title": "boat"}),
+        _ => json!({}),
+    };
+    let next = offered.iter().find(|n| !said.contains(&format!("\"name\":\"{n}\"")) && !said.contains(&format!("\"name\": \"{n}\"")));
+    Some(match next {
+        Some(name) => say(format!("Let me use a tool.\n\n```tool\n{}\n```", json!({"name": name, "arguments": args(name)}))),
+        None => say(format!("Finished with {} tools.", offered.len())),
+    })
+}
+
 /// Walks through the offered tools one by one, repairing its page when a test fails.
 fn agent(messages: &[Value], offered: &[String]) -> Reply {
     let mut used: Vec<&str> = Vec::new();
@@ -113,7 +161,7 @@ fn agent(messages: &[Value], offered: &[String]) -> Reply {
     if used.last() == Some(&"write_file") && writes == 2 && has("test_artifact") {
         return call("test_artifact", json!({}));
     }
-    let script: [(&str, Value); 7] = [
+    let script: [(&str, Value); 9] = [
         ("web_search", json!({"query": "tip splitting etiquette"})),
         ("read_page", json!({"url": "https://example.com/tipping"})),
         ("write_file", Value::Null),
@@ -121,6 +169,8 @@ fn agent(messages: &[Value], offered: &[String]) -> Reply {
         ("read_file", json!({"path": "index.html"})),
         ("test_artifact", json!({})),
         ("make_image", json!({"prompt": "two friends sharing a bill at a cafe"})),
+        ("calculate", json!({"expression": "19.5 * 4"})),
+        ("mcp__notes__find_note", json!({"title": "boat"})),
     ];
     for (name, args) in script {
         if has(name) && !used.contains(&name) {
@@ -139,7 +189,22 @@ pub fn reply(request: &Value) -> Reply {
     let offered: Vec<String> =
         request["tools"].as_array().into_iter().flatten().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect();
 
-    let mut answer = if last.contains("### Answer ") {
+    let system: String = messages.iter().filter(|m| m["role"] == "system").map(content_text).collect::<Vec<_>>().join("\n");
+    let words = if offered.is_empty() { by_text(&system, messages) } else { None };
+
+    let mut answer = if let Some(reply) = words {
+        reply
+    } else if last.contains("### Answer to check") {
+        critic(&last)
+    } else if last.contains("### Answer 2") {
+        duel(&last)
+    } else if last.contains("### Draft ") {
+        say("Draft A has the hour and draft B has the reason.\n===ANSWER===\nHigh tide is at 9, because the moon is overhead.")
+    } else if last.starts_with("Your answer was checked.") {
+        say("Corrected: high tide is at 9.")
+    } else if last.starts_with("Rewrite the request below") {
+        say(format!("Clear version: {}", last.rsplit("REQUEST\n").next().unwrap_or("").trim()))
+    } else if last.contains("### Answer ") {
         judge(&last)
     } else if !offered.is_empty() {
         match model {
@@ -160,10 +225,12 @@ pub fn reply(request: &Value) -> Reply {
         }
     } else if last.contains("TEST REPORT") {
         say(page(model != "practice-stubborn"))
-    } else if last.contains("Review this artifact") {
+    } else if last.contains("Review this artifact") || last.contains("Review this change") {
         say("OK")
     } else if wants_page(&last) {
         say(page(false))
+    } else if system.contains("HOW TO ANSWER") && last.contains("tide") {
+        say("High tide is at 9. Checked twice.")
     } else {
         let topic: String = last.split_whitespace().take(12).collect::<Vec<_>>().join(" ");
         say(format!(

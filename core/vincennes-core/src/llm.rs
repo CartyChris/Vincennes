@@ -1,5 +1,6 @@
 //! One chat call: limits, streaming, usage and cost.
 
+use crate::engines::{self, Piece, Route, Thinks};
 use crate::error::{Code, CoreError, Result};
 use crate::models::{self, Model, Rate};
 use crate::settings::WebSearch;
@@ -37,14 +38,14 @@ pub struct Citation {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Call {
     pub model: String,
     pub messages: Vec<Value>,
@@ -54,6 +55,8 @@ pub struct Call {
     pub reasoning_effort: Option<String>,
     pub web_search: WebSearch,
     pub character: Option<String>,
+    /// A folder in which a command-line tool may change files. Without one it only answers.
+    pub work_in: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +70,10 @@ pub struct Reply {
     finish: Option<String>,
     done: bool,
     measured: bool,
+    /// Who answers, for messages to the person. Empty for Venice.
+    who: String,
+    /// Takes reasoning out of the text. Only for models that don't send it apart.
+    thinks: Option<Thinks>,
 }
 
 pub fn cancelled() -> CoreError {
@@ -137,12 +144,26 @@ impl Budget {
     /// Counts a step, or says which limit is in the way.
     pub fn step(&self) -> Result<()> {
         self.check(0.0)?;
+        self.count_step()
+    }
+
+    fn count_step(&self) -> Result<()> {
         let mut used = lock(&self.used);
         if used.steps >= self.limits.max_steps {
             return Err(limit(format!("The run reached its limit of {} steps.", self.limits.max_steps)));
         }
         used.steps += 1;
         Ok(())
+    }
+
+    /// Counts a step of a model that costs nothing. A spending limit that is used up doesn't stop it.
+    pub fn free_step(&self) -> Result<()> {
+        self.check_output()?;
+        self.count_step()
+    }
+
+    fn check_output(&self) -> Result<()> {
+        self.allows((self.left().0, f64::INFINITY), 0.0)
     }
 
     /// Would `extra` more dollars still be allowed?
@@ -215,6 +236,16 @@ impl Meter<'_> {
         }
     }
 
+    /// Counts tokens for the run, and nothing for the day.
+    fn close_free(&mut self, charge: Charge) -> Result<()> {
+        self.midway = None;
+        if let Some(budget) = self.budget {
+            budget.close(self.id, Some(charge));
+        }
+        lock(&self.inner.day_live).remove(&self.id);
+        Ok(())
+    }
+
     /// Puts the real cost in the place of the held amount in one step, so that no other call sees neither or both.
     fn close(&mut self, charge: Option<Charge>) -> Result<()> {
         self.midway = None;
@@ -233,6 +264,8 @@ impl Drop for Meter<'_> {
         let _ = self.close(self.midway);
     }
 }
+
+static NEXT_CALL: AtomicU64 = AtomicU64::new(0);
 
 impl Inner {
     /// Dollars left today, counting calls still running.
@@ -260,13 +293,18 @@ impl Inner {
 
     /// Holds an amount before a call is sent, or says which limit is in the way.
     pub fn reserve<'a>(&'a self, budget: Option<&'a Budget>, usd: f64) -> Result<Meter<'a>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
         let mut day = lock(&self.day_live);
         self.day_allows(self.day_left_of(&day)?, usd)?;
         budget.map_or(Ok(()), |b| b.reserve(id, usd))?;
         day.insert(id, usd);
         Ok(Meter { id, inner: self, budget, midway: None })
+    }
+
+    /// For a call that costs nothing. It is counted, but no spending limit is asked.
+    fn reserve_free<'a>(&'a self, budget: Option<&'a Budget>) -> Result<Meter<'a>> {
+        budget.map_or(Ok(()), Budget::check_output)?;
+        Ok(Meter { id: NEXT_CALL.fetch_add(1, Ordering::Relaxed), inner: self, budget, midway: None })
     }
 
     /// Sends one call with a price that is known beforehand. It is charged when it succeeds and when
@@ -290,7 +328,7 @@ impl Inner {
 // The call --------------------------------------------------------------------------------------------
 
 /// Characters that count as input. A picture is counted as a flat amount, not by its bytes.
-fn chars(v: &Value) -> usize {
+pub fn chars(v: &Value) -> usize {
     match v {
         Value::String(s) if s.starts_with("data:") => 4000,
         Value::String(s) => s.len(),
@@ -339,10 +377,22 @@ impl Reply {
             Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect(),
             _ => String::new(),
         };
-        let reasoning = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or("").to_owned();
+        let mut reasoning = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or("").to_owned();
+        let text = match &mut self.thinks {
+            Some(thinks) => {
+                let (said, thought) = thinks.push(&text);
+                reasoning.push_str(&thought);
+                said
+            }
+            None => text,
+        };
         self.text.push_str(&text);
         self.reasoning.push_str(&reasoning);
+        // Ollama sends whole calls without a number, sometimes one to a piece. Numbered, they are pieces of calls.
+        let whole = !self.who.is_empty() && delta["tool_calls"][0]["index"].is_null();
+        let base = if whole { self.tool_calls.len() } else { 0 };
         for (position, part) in delta["tool_calls"].as_array().into_iter().flatten().enumerate() {
+            let position = base + position;
             let index = part["index"].as_u64().map_or(position, |i| i as usize);
             if index >= MAX_TOOL_CALLS {
                 continue;
@@ -382,6 +432,21 @@ impl Reply {
         (text, reasoning)
     }
 
+    /// Adds what was held back in case it was the start of a tag.
+    fn release(&mut self, text: &mut String, reasoning: &mut String) {
+        let Some(thinks) = &mut self.thinks else { return };
+        let (said, thought) = thinks.finish();
+        self.text.push_str(&said);
+        self.reasoning.push_str(&thought);
+        text.push_str(&said);
+        reasoning.push_str(&thought);
+    }
+
+    /// Why the model stopped, in its own word.
+    pub fn finished(&self) -> Option<&str> {
+        self.finish.as_deref()
+    }
+
     fn written(&self) -> usize {
         self.text.len() + self.reasoning.len() + self.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>()
     }
@@ -391,9 +456,18 @@ impl Reply {
             self.done = true;
             return Ok(Default::default());
         }
-        let bad = || CoreError::new(Code::Upstream, "Part of Venice's answer couldn't be read.").hint("Try again.");
+        let bad = || match self.who.as_str() {
+            "" => CoreError::new(Code::Upstream, "Part of Venice's answer couldn't be read.").hint("Try again."),
+            who => CoreError::new(Code::Upstream, format!("Part of the answer from {who} couldn't be read.")).hint("Try again."),
+        };
         let v: Value = serde_json::from_str(data).map_err(|_| bad())?;
         if !v["error"].is_null() || v["type"].as_str().is_some_and(|t| t.ends_with("_error")) {
+            if !self.who.is_empty() {
+                // It runs on this Mac for this person, so what it says may be shown.
+                let said = v["error"]["message"].as_str().or(v["error"].as_str()).map(|s| clean(s, 400)).filter(|s| !s.is_empty());
+                let message = said.map_or_else(|| format!("{} stopped with an error.", self.who), |s| format!("{} stopped: {s}", self.who));
+                return Err(CoreError::new(Code::Upstream, message));
+            }
             return Err(CoreError::new(Code::Upstream, "Venice stopped with an error while answering.").hint("Try again."));
         }
         Ok(self.take(&v))
@@ -410,6 +484,14 @@ pub async fn ask(
 ) -> (Reply, Result<()>) {
     let mut reply = Reply::default();
     let model = inner.model(&call.model);
+    let mut call = call.clone();
+    engines::fit(&mut call.messages, &call.tools, model.as_ref().and_then(engines::holds));
+    let call = &call;
+    let route = engines::route(&call.model);
+    if route != Route::Venice {
+        reply.who = inner.engine_name(&call.model);
+        reply.thinks = Some(Thinks::default());
+    }
     let rate = models::rate(&lock(&inner.models), &call.model);
     let input = tokens(call.messages.iter().chain(&call.tools).map(chars).sum());
     let price = |output: u64| rate.cost(input, output);
@@ -418,31 +500,57 @@ pub async fn ask(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        let meter = inner.reserve(budget, price(0))?;
-        let (cap, ours) = output_cap(call, model.as_ref(), rate, budget, inner.day_left()?)?;
+        let free = route != Route::Venice;
+        let meter = if free { inner.reserve_free(budget)? } else { inner.reserve(budget, price(0))? };
+        let day_left = if free { f64::INFINITY } else { inner.day_left()? };
+        let (cap, ours) = output_cap(call, model.as_ref(), rate, budget, day_left)?;
         Ok((meter, cap, ours))
     };
     let (mut meter, cap, ours) = match start() {
         Ok(started) => started,
         Err(error) => return (reply, Err(error)),
     };
-    let venice_prompt = lock(&inner.settings).include_venice_system_prompt;
-    let mut result = match or_cancel(cancel, inner.venice.chat(request(call, cap, venice_prompt))).await {
-        Ok(response) => stream(inner, &mut reply, response, &meter, &price, cancel, on_delta).await,
+    let opening = async {
+        match route {
+            Route::Venice => {
+                let venice_prompt = lock(&inner.settings).include_venice_system_prompt;
+                inner.venice.chat(request(call, cap, venice_prompt)).await.map(Source::Web)
+            }
+            Route::Local { server, model } => inner.local_chat(call, server, model, cap).await.map(Source::Web),
+            Route::Cli { tool, model } => {
+                let (system, prompt) = engines::transcript(&call.messages);
+                let mut body = json!({"cli": tool, "model": model, "system": system, "prompt": prompt, "effort": call.reasoning_effort});
+                let path = if call.work_in.is_some() { "/cli/work" } else { "/cli/chat" };
+                body["folder"] = json!(call.work_in);
+                inner.helper_stream(path, &body).await.map(Source::Web)
+            }
+            Route::Apple => inner.apple_chat(call).map(|(id, pieces)| Source::Shell(id, pieces)),
+        }
+    };
+    let mut result = match or_cancel(cancel, opening).await {
+        Ok(Source::Web(response)) => stream(inner, &mut reply, response, &meter, &price, cancel, on_delta).await,
+        Ok(Source::Shell(id, pieces)) => {
+            let done = from_shell(&mut reply, pieces, cancel, on_delta).await;
+            // Whatever the shell still sends finds nobody here, and stops.
+            lock(&inner.apple_waits).remove(&id);
+            done
+        }
         // Venice may have read the question already, so its input is counted below.
         Err(error) if error.code == Code::Cancelled => Err(error),
         Err(error) => return (reply, Err(error)),
     };
     if result.is_ok() && ours && reply.finish.as_deref() == Some("length") {
-        result = Err(budget.map_or(Ok(()), |b| b.check(0.0)).err().unwrap_or_else(|| limit("The answer reached the limit that was left.")));
+        let used_up = |b: &Budget| if route == Route::Venice { b.check(0.0) } else { b.check_output() };
+        result = Err(budget.map_or(Ok(()), used_up).err().unwrap_or_else(|| limit("The answer reached the limit that was left.")));
     }
 
     if !reply.measured {
-        reply.usage = Usage { input_tokens: input, output_tokens: tokens(reply.written()), cached_tokens: 0 };
+        reply.usage = engines::estimate(input, reply.written());
     }
     let usd = rate.cost(reply.usage.input_tokens, reply.usage.output_tokens);
     reply.cost = Some(usd);
-    let saved = meter.close(Some(Charge { usage: reply.usage, usd, priced: rate.known }));
+    let charge = Charge { usage: reply.usage, usd, priced: rate.known };
+    let saved = if route == Route::Venice { meter.close(Some(charge)) } else { meter.close_free(charge) };
     (reply, result.and(saved))
 }
 
@@ -464,6 +572,88 @@ fn output_cap(call: &Call, model: Option<&Model>, rate: Rate, budget: Option<&Bu
     Ok(if left < usual { (Some(left), true) } else { (call.max_output, false) })
 }
 
+enum Source {
+    Web(reqwest::Response),
+    Shell(String, tokio::sync::mpsc::UnboundedReceiver<Piece>),
+}
+
+/// An answer from Apple's model, which the shell runs.
+async fn from_shell(
+    reply: &mut Reply,
+    mut pieces: tokio::sync::mpsc::UnboundedReceiver<Piece>,
+    cancel: &CancellationToken,
+    on_delta: &mut (dyn FnMut(&str, &str) + Send),
+) -> Result<()> {
+    loop {
+        let piece = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(cancelled()),
+            piece = pieces.recv() => piece,
+        };
+        match piece {
+            Some(Piece::Text(text)) => {
+                reply.text.push_str(&text);
+                on_delta(&text, "");
+                if reply.written() > MAX_ANSWER {
+                    return Err(limit("The answer grew too long."));
+                }
+            }
+            Some(Piece::Done(None)) => return Ok(()),
+            Some(Piece::Done(Some(why))) => {
+                return Err(CoreError::new(Code::Upstream, format!("Apple's on-device model stopped: {}", clean(&why, 300))))
+            }
+            None => return Err(cancelled()),
+        }
+    }
+}
+
+/// Cuts a stream into pieces of JSON in OpenAI's shape.
+enum Cutter {
+    Events(Sse),
+    /// Ollama sends one JSON object to a line.
+    Lines(Vec<u8>),
+}
+
+impl Cutter {
+    fn push(&mut self, bytes: &[u8]) -> std::result::Result<Vec<String>, ()> {
+        match self {
+            Self::Events(sse) => sse.push(bytes).map_err(|_| ()),
+            Self::Lines(held) => {
+                held.extend_from_slice(bytes);
+                let mut out = Vec::new();
+                while let Some(end) = held.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = held.drain(..=end).collect();
+                    out.extend(Self::line(&line));
+                }
+                if held.len() > MAX_ANSWER {
+                    return Err(());
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn line(line: &[u8]) -> Vec<String> {
+        let line = String::from_utf8_lossy(line);
+        if line.trim().is_empty() {
+            return Vec::new();
+        }
+        match engines::from_ollama(&line) {
+            Some((v, true)) if v["error"].is_null() => vec![v.to_string(), "[DONE]".into()],
+            Some((v, _)) => vec![v.to_string()],
+            // Reported as unreadable by whoever takes it.
+            None => vec![line.into_owned()],
+        }
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        match self {
+            Self::Events(sse) => sse.finish(),
+            Self::Lines(held) => Self::line(&std::mem::take(held)).into_iter().next(),
+        }
+    }
+}
+
 async fn stream(
     inner: &Inner,
     reply: &mut Reply,
@@ -473,13 +663,15 @@ async fn stream(
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(&str, &str) + Send),
 ) -> Result<()> {
-    if mime_of(&response) == "application/json" {
+    let mime = mime_of(&response);
+    if mime == "application/json" {
         let body = or_cancel(cancel, read_capped(response, MAX_ANSWER)).await?;
-        let (text, reasoning) = reply.event(&String::from_utf8_lossy(&body))?;
+        let (mut text, mut reasoning) = reply.event(&String::from_utf8_lossy(&body))?;
+        reply.release(&mut text, &mut reasoning);
         on_delta(&text, &reasoning);
         return Ok(());
     }
-    let mut sse = Sse::default();
+    let mut cutter = if mime == "application/x-ndjson" { Cutter::Lines(Vec::new()) } else { Cutter::Events(Sse::default()) };
     let mut waiting = (String::new(), String::new());
     let mut flush_at: Option<Instant> = None;
     let mut flushed = Instant::now() - FLUSH;
@@ -496,13 +688,16 @@ async fn stream(
         };
         let cut = || CoreError::new(Code::Network, "The connection broke off before the answer was complete.").hint("Try again.");
         let events = match data {
-            Ok(Some(bytes)) => match sse.push(&bytes) {
+            Ok(Some(bytes)) => match cutter.push(&bytes) {
                 Ok(events) => events,
-                Err(_) => break Err(CoreError::new(Code::Upstream, "Venice's answer couldn't be read.")),
+                Err(()) => {
+                    let who = if reply.who.is_empty() { "Venice" } else { &reply.who };
+                    break Err(CoreError::new(Code::Upstream, format!("The answer from {who} couldn't be read.")));
+                }
             },
             Ok(None) | Err(_) => {
                 // Some servers close without the last blank line.
-                if let Some((text, reasoning)) = sse.finish().and_then(|e| reply.event(&e).ok()) {
+                if let Some((text, reasoning)) = cutter.finish().and_then(|e| reply.event(&e).ok()) {
                     waiting.0.push_str(&text);
                     waiting.1.push_str(&reasoning);
                 }
@@ -532,15 +727,23 @@ async fn stream(
             break Ok(());
         }
         let output = tokens(reply.written());
+        let free = !reply.who.is_empty();
         meter.set(output, price(output));
         if reply.written() > MAX_ANSWER {
             break Err(limit("The answer grew too long."));
         }
         // Both sums include every other call that is running now.
-        if let Err(error) = meter.budget.map_or(Ok(()), |b| b.check(0.0)).and_then(|()| inner.check_day(0.0)) {
+        let within = match meter.budget {
+            Some(budget) if free => budget.check_output(),
+            Some(budget) => budget.check(0.0).and_then(|()| inner.check_day(0.0)),
+            None if free => Ok(()),
+            None => inner.check_day(0.0),
+        };
+        if let Err(error) = within {
             break Err(error);
         }
     };
+    reply.release(&mut waiting.0, &mut waiting.1);
     if !(waiting.0.is_empty() && waiting.1.is_empty()) {
         on_delta(&waiting.0, &waiting.1);
     }
