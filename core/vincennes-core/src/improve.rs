@@ -406,9 +406,9 @@ impl Handle {
             summary: format!("Let {name} change files in {folder}"),
             detail: Some(match &line {
                 Some(line) => {
-                    format!("{name} works there with its own rules and your own account.\nAfter each round Vincennes runs:\n{line}")
+                    format!("{name} works there by its own rules, with your own account, and with any settings that this folder holds for it. Pick only folders you trust.\nAfter each round Vincennes runs:\n{line}")
                 }
-                None => format!("{name} works there with its own rules and your own account."),
+                None => format!("{name} works there by its own rules, with your own account, and with any settings that this folder holds for it. Pick only folders you trust."),
             }),
             once_only: true,
             ..Ask::new(Tool::RunCommand)
