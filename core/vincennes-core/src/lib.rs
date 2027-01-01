@@ -164,8 +164,9 @@ impl Inner {
             return Err(CoreError::new(Code::Upstream, "Venice sent an empty model list."));
         }
         self.store.set("models", &list)?;
-        *lock(&self.models) = list.clone();
-        Ok(json!(list))
+        *lock(&self.models) = list;
+        // Those on this Mac too, because this takes the place of the whole list.
+        Ok(json!(self.all_models()))
     }
 
     async fn account(&self) -> Result<Value> {

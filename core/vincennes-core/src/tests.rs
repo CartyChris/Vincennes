@@ -1561,6 +1561,14 @@ fn engines_are_found_and_listed_beside_venice() {
 }
 
 #[test]
+fn a_fresh_list_from_venice_keeps_the_models_on_this_mac() {
+    let rig = with_engines();
+    let list = rig.op("models.refresh", json!({})).unwrap();
+    let has = |engine: &str| list.as_array().unwrap().iter().any(|m| m["engine"] == engine);
+    assert!(has("venice") && has("local") && has("cli"));
+}
+
+#[test]
 fn local_models_answer_without_a_key_and_for_nothing() {
     let rig = with_engines();
     rig.ok("key.clear", json!({}));

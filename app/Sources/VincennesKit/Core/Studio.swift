@@ -153,11 +153,11 @@ public final class Studio {
             hasKey = (try await bridge.call("key.status") as KeyStatus).present
             try await reloadLists()
         } catch { fail(error) }
-        await findEngines(quietly: true)
-        if hasKey { await refreshModels(quietly: true) }
         if let home = URL(string: settings.homeUrl) { site.home = home }
         // A relay that was testing when the app quit picks up where it was.
         if let relay, relay.state == "testing", let made = artifacts.first(where: { $0.id == relay.artifact }) { test(made) }
+        await findEngines(quietly: true)
+        if hasKey { await refreshModels(quietly: true) }
     }
 
     func reloadLists() async throws {
@@ -273,7 +273,12 @@ public final class Studio {
 
     // MARK: Models and key
 
-    func models(_ kind: String) -> [Model] { models.filter { $0.kind == kind && !$0.offline } }
+    /// Without a key, only the models that answer without one. Venice's would be picked first and then refuse.
+    func models(_ kind: String) -> [Model] {
+        let all = models.filter { $0.kind == kind && !$0.offline }
+        let free = hasKey ? [] : all.filter(\.isFree)
+        return free.isEmpty ? all : free
+    }
     func modelName(_ id: String?) -> String {
         guard let id else { return "Default model" }
         return models.first { $0.id == id }?.title ?? id
