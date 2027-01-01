@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;
 const MAX_ENTRIES: usize = 500;
@@ -287,10 +288,12 @@ fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     std::fs::create_dir_all(dir)?;
     let mode = std::fs::metadata(path).map_or(0o644, |m| m.mode() & 0o777);
-    let next = dir.join(format!(".vincennes-{}.new", std::process::id()));
-    let _ = std::fs::remove_file(&next);
+    // A name of its own for each save, because several can go on in one folder at once.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let next = dir.join(format!(".vincennes-{}-{}-{time:x}.new", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&next)?;
     let written = (|| {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&next)?;
         file.write_all(bytes)?;
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
@@ -374,6 +377,25 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(p.home.join("secret.txt")).unwrap(), "two\n");
         assert!(read(&p.root, p.root.join("src/main.txt").to_str().unwrap(), None, None).is_ok());
+    }
+
+    #[test]
+    fn saves_at_the_same_time_stay_apart() {
+        let p = project();
+        std::thread::scope(|all| {
+            for n in 0..8 {
+                let root = &p.root;
+                all.spawn(move || {
+                    for round in 0..25 {
+                        let text = format!("{n} {round} ").repeat(2000);
+                        save(&root.join(format!("{n}.txt")), text.as_bytes()).unwrap();
+                        assert_eq!(std::fs::read_to_string(root.join(format!("{n}.txt"))).unwrap(), text);
+                    }
+                });
+            }
+        });
+        let left = std::fs::read_dir(&p.root).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".new"));
+        assert_eq!(left.count(), 0);
     }
 
     #[test]

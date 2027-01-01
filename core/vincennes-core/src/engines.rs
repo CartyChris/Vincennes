@@ -255,6 +255,15 @@ fn context_for(input: u64, output: Option<u64>, most: Option<u64>) -> u64 {
     wanted.clamp(LEAST_CONTEXT, MOST_CONTEXT).min(most.unwrap_or(LEAST_CONTEXT).max(2048))
 }
 
+/// How much a model can hold as it is asked here. Ollama gets a context of our choosing, which can be
+/// smaller than what its model could take, and it would cut what is over without a word.
+pub fn holds(model: &Model) -> Option<u64> {
+    if model.dialect == "ollama" {
+        return Some(model.context_tokens.unwrap_or(LEAST_CONTEXT).clamp(2048, MOST_CONTEXT));
+    }
+    model.context_tokens
+}
+
 /// The same conversation in Ollama's own shape.
 fn ollama_body(call: &Call, model: &str, max_output: Option<u64>, about: Option<&Model>) -> Value {
     let mut names: std::collections::HashMap<String, String> = Default::default();
@@ -673,6 +682,20 @@ mod tests {
         assert_eq!(context_for(12_000, Some(4096), Some(131_072)), 32_768);
         assert_eq!(context_for(500_000, None, Some(131_072)), 65_536);
         assert_eq!(context_for(12_000, None, Some(4096)), 4096);
+    }
+
+    #[test]
+    fn what_ollama_is_sent_fits_the_context_it_is_given() {
+        let model = |context_tokens| Model { dialect: "ollama".into(), context_tokens, ..Model::default() };
+        for about in [Some(131_072), Some(8192), Some(4096), None] {
+            let turn = json!({"role": "user", "content": "x".repeat(4000)});
+            let mut messages = vec![turn; 300];
+            assert!(fit(&mut messages, &[], holds(&model(about))) > 0);
+            let sent = tokens(messages.iter().map(crate::llm::chars).sum());
+            let given = context_for(sent, None, about);
+            assert!(sent < given, "{sent} of {given} for {about:?}");
+        }
+        assert_eq!(holds(&Model { context_tokens: Some(131_072), ..Model::default() }), Some(131_072));
     }
 
     #[test]

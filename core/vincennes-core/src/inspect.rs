@@ -100,6 +100,14 @@ fn wrong_sums(text: &str) -> Vec<String> {
         if i > 0 && matches!(tokens[i - 1], "+" | "-" | "*" | "/" | "x" | "÷") {
             continue;
         }
+        // The same at the other end: in `2 + 3 = 1 + 4` the 1 isn't the result, nor in `= 2 million`.
+        let goes_on = |next: &str| {
+            next.starts_with(['+', '-', '*', '/', '÷', '^', '%', 'x', 'X']) && !next.chars().nth(1).is_some_and(char::is_alphabetic)
+                || ["thousand", "million", "billion", "trillion", "percent"].iter().any(|w| next.to_lowercase().starts_with(w))
+        };
+        if !c.ends_with(['.', ',', ';', ':', '!', '?']) && tokens.get(i + 5).is_some_and(|next| goes_on(next)) {
+            continue;
+        }
         let bold = |t: &str| t.trim_matches('*').to_owned();
         let end = bold(c.trim_end_matches(['.', ',', ';', ':', '!', '?']));
         let (Some(x), Some(y), Some(z)) = (number(&bold(a)), number(&bold(b)), number(&end)) else { continue };
@@ -238,6 +246,8 @@ mod tests {
             "```json\n{\"a\": 1}\n{\"a\": 2}\n```",
             "```js\nconst all = [...items]; // spread\n```\nThat copies it.",
             "The range is 3 - 5 = small in this notation.",
+            "2 + 3 = 1 + 4. And 6 x 2 = 3 * 4, while 10 - 4 = 2 x 3 holds too.",
+            "500 x 4000 = 2 million, and 1 / 4 = 25 percent.",
         ] {
             assert_eq!(ids(text), Vec::<&str>::new(), "{text}");
         }
@@ -252,6 +262,7 @@ mod tests {
             ("```js\nfunction a() {\n  // ... rest of the code\n}\n```\nDone.", "left_out"),
             ("```py\n# ... existing helpers\n```\nDone.", "left_out"),
             ("So 17 x 23 = 401.", "arithmetic"),
+            ("So 2 + 3 = 6, x being whole.", "arithmetic"),
             ("The total is 1,200 + 340 = 1,560 dollars.", "arithmetic"),
             ("We should look at the whole picture before we decide which of the", "cut_text"),
         ] {

@@ -343,7 +343,7 @@ impl Inner {
 
     /// How many characters of layers a model can take besides the conversation.
     pub fn layer_room(&self, model: &str) -> usize {
-        let context = self.model(model).and_then(|m| m.context_tokens).unwrap_or(32_000);
+        let context = self.model(model).as_ref().and_then(crate::engines::holds).unwrap_or(32_000);
         (context as usize).clamp(1500, 24_000)
     }
 

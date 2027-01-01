@@ -485,7 +485,7 @@ pub async fn ask(
     let mut reply = Reply::default();
     let model = inner.model(&call.model);
     let mut call = call.clone();
-    engines::fit(&mut call.messages, &call.tools, model.as_ref().and_then(|m| m.context_tokens));
+    engines::fit(&mut call.messages, &call.tools, model.as_ref().and_then(engines::holds));
     let call = &call;
     let route = engines::route(&call.model);
     if route != Route::Venice {
