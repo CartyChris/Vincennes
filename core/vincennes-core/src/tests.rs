@@ -1701,6 +1701,7 @@ fn files_and_commands_need_the_helper_and_a_folder() {
 #[test]
 fn with_files_at_hand_looking_outside_is_asked_every_time() {
     use crate::engine::Ask;
+    use crate::llm::ToolCall;
     use crate::tools::Tool;
     let rig = with_engines();
     let id = rig.ok("run.start", json!({"spec": {"type": "agent", "goal": "wait", "model": "slow", "folder": "/Users/me/code/tide"}}))
@@ -1729,6 +1730,26 @@ fn with_files_at_hand_looking_outside_is_asked_every_time() {
             let allowed = rig.inner().handle.block_on(async { tokio::time::timeout(Duration::from_secs(2), work).await });
             assert!(allowed.expect("it asked again").unwrap());
         }
+    }
+    // A question to another company's model can carry a file as well. One to a model on this Mac can't leave.
+    for (model, asks) in [("practice-small", true), ("local:practice/local-small", false)] {
+        let call = ToolCall {
+            id: "c".into(),
+            name: "ask_model".into(),
+            arguments: json!({"question": "What is in this file?", "model": model}).to_string(),
+        };
+        let handle = handle.clone();
+        let work = rig.inner().handle.spawn(async move { handle.use_tool("lane-0", &[Tool::AskModel], &call).await.unwrap() });
+        if asks {
+            let waiting = rig.wait(|e| {
+                e["run"]["approvals"].as_array().is_some_and(|a| a.iter().any(|a| a["tool"] == "ask_model" && a["state"] == "open"))
+            });
+            let approval = waiting["run"]["approvals"].as_array().unwrap().iter().find(|a| a["state"] == "open").unwrap().clone();
+            assert!(approval["tool"] == "ask_model" && approval["detail"] == "What is in this file?" && approval["once_only"] == true);
+            rig.ok("run.approve", json!({"run": id, "approval": approval["id"], "decision": "deny"}));
+        }
+        let said = rig.inner().handle.block_on(work).unwrap();
+        assert_eq!(said.contains("did not want"), asks, "{said}");
     }
     rig.ok("run.cancel", json!({"id": id}));
 }

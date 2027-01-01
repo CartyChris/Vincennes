@@ -436,7 +436,7 @@ struct ApprovalCard: View {
         case "edit_disk": "Change this file?"
         case "run_command": "Run this command?"
         case "mcp_tools": "Use one of your own tools?"
-        case "ask_model": "Ask another model for about \(price)?"
+        case "ask_model": "Ask another model?"
         default: "Allow “\(ToolList.names[approval.tool] ?? approval.tool)”?"
         }
     }

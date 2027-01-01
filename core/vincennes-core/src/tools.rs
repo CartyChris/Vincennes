@@ -432,17 +432,29 @@ impl Handle {
                 let content: Vec<String> = found.iter().map(|p| format!("[{}, {}]\n{}", p.title, p.path, p.text)).collect();
                 Ok(Ok(Done { shown: plural(found.len(), "passage"), content: content.join("\n\n"), outside: Some(MAX_RESULT) }))
             }
-            Tool::AskModel => self.ask_model(lane, text("question"), args["model"].as_str()).await,
+            Tool::AskModel => self.ask_model(lane, step, text("question"), args["model"].as_str()).await,
             Tool::McpTools => Ok(Err("There is no tool with that name.".into())),
             _ => self.run_mac_tool(lane, step, tool, &args).await,
         }
     }
 
     /// Another model's view. It counts against the run's limits like every call.
-    async fn ask_model(&self, lane: &str, question: &str, wanted: Option<&str>) -> Result<Outcome> {
+    async fn ask_model(&self, lane: &str, step: &str, question: &str, wanted: Option<&str>) -> Result<Outcome> {
         let Some(model) = self.inner.second_opinion(wanted, &[self.lane_model(lane)]) else {
             return Ok(Err("There is no other model to ask.".into()));
         };
+        // The question can hold what was read in the folder, and this model may belong to another company.
+        if self.folder.is_some() && !matches!(model.engine.as_str(), "local" | "apple") {
+            let ask = Ask {
+                summary: format!("Send this question to {}", model.name),
+                detail: Some(cap(question, 200_000)),
+                once_only: true,
+                ..Ask::new(Tool::AskModel)
+            };
+            if !self.permitted(lane, step, ask).await? {
+                return Ok(Err("The person did not want this sent to another model.".into()));
+            }
+        }
         let call =
             llm::Call { model: model.id.clone(), messages: vec![json!({"role": "user", "content": question})], ..llm::Call::default() };
         match self.talk(lane, &format!("{} answers", model.name), &call).await {

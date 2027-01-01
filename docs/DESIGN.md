@@ -27,7 +27,7 @@ Unofficial macOS studio around Venice AI. Three things in one window:
 
 **What the helper does not contain.** A command-line tool that works in a folder is a program the person already trusts with their account. It runs under its own rules and its own sandbox, which Vincennes never turns off. Vincennes picks the setting in which the tool may edit files but still refuses what it would have to ask about. A tool that is only asked a question starts in an empty folder with its tools off where it has such a setting. Codex can still read files then. `sandbox-exec`, which contains commands, is marked as deprecated by Apple and still ships with macOS. Where it is missing, commands are refused.
 
-**Reading a folder and the web together.** A web page can hold instructions that try to send files out. So once a run may read a folder, a search, a page, an image or one of the person's own tools asks every time, with its full text.
+**Reading a folder and the web together.** A web page can hold instructions that try to send files out. So once a run may read a folder, a search, a page, an image, a question to another company's model or one of the person's own tools asks every time, with its full text. What the run's own model reads goes to that model, as the folder picker says.
 
 **Better answers.** Three ideas, each measurable: check what can be checked by rule, have a different model criticise, and keep the best version instead of the last. A boost isn't assumed to help: a proof run compares the same prompts with and without it, judged without names and in both orders.
 

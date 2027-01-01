@@ -410,7 +410,7 @@ public final class Studio {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.prompt = "Use this folder"
-        panel.message = "Models can read this folder. They ask you before they change a file or run a command."
+        panel.message = "The model you picked can read this folder, and what it reads goes to that model. It asks you before it changes a file or runs a command."
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
