@@ -72,6 +72,13 @@ jobs:
       - run: scripts/bundle.sh
         env: { BUILD_NUMBER: "${{ github.run_number }}" }
       - run: scripts/tour.sh
+      # Small copies in the log of a run started by hand, for a look at the screens without the download.
+      - if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        run: |
+          for shot in dist/shots/*.png; do
+            sips -Z 1200 -s format jpeg -s formatOptions 50 "$shot" --out small.jpg > /dev/null
+            echo "PICTURE $(basename "$shot" .png)"; base64 -b 3000 -i small.jpg; echo "PICTURE END"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
