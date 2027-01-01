@@ -146,6 +146,9 @@ enum Tour {
         studio.newRunOpen = true
         studio.section = .runs
         await shot("23-new-run-dark")
+        if let screen = window.screen?.visibleFrame {
+            window.setFrame(NSRect(x: screen.minX, y: wide.minY, width: min(wide.width, screen.width), height: wide.height), display: true)
+        }
         studio.settingsOpen = true
         await shot("24-settings-dark")
         studio.settingsOpen = false

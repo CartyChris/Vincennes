@@ -436,6 +436,15 @@ impl Handle {
         });
     }
 
+    /// Puts other words in place of what a model last said in a lane.
+    pub fn reword(&self, lane: &str, text: String) {
+        self.change(|run| {
+            if let Some(step) = run.lane(lane).and_then(|l| l.steps.iter_mut().rev().find(|s| s.kind == "say")) {
+                step.text = text;
+            }
+        });
+    }
+
     pub fn note(&self, lane: &str, title: &str, text: impl Into<String>) {
         let step = self.begin(lane, "note", title);
         self.end(lane, &step, Status::Done, Some(text.into()), None);

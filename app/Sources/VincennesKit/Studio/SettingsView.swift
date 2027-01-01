@@ -27,7 +27,7 @@ struct SettingsView: View {
                             if saving { ProgressView().controlSize(.small) }
                         }
                     }
-                    Text("Chats, runs and media tools here use the API, and Venice bills it to your API balance. The Venice tab uses your account and plan as usual, with no key.")
+                    Text("Chats and runs with Venice's models and the media tools use the API, and Venice bills it to your API balance. The Venice tab uses your account and plan as usual, with no key.")
                         .font(.callout).foregroundStyle(Theme.quiet)
                 }
                 Section("Models") {

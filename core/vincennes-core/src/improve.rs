@@ -91,6 +91,17 @@ pub struct Critique {
     pub problems: Vec<Problem>,
 }
 
+impl Critique {
+    /// The critic writes for a program. This is for the person.
+    fn in_words(&self) -> String {
+        let mut text = format!("{} of 100.", self.score);
+        for p in &self.problems {
+            text.push_str(&format!("\n- {}{}{}", p.what, if p.fix.is_empty() { "" } else { " " }, p.fix));
+        }
+        text
+    }
+}
+
 /// Reads what a critic wrote. `None` when there is no score in it.
 fn read_critique(text: &str) -> Option<Critique> {
     let v = json_in(text)?;
@@ -308,8 +319,9 @@ impl Handle {
             ..Call::default()
         };
         let read = read_critique(&self.talk(lane, "Critique", &call).await?.text);
-        if read.is_none() {
-            self.note(lane, "No critique", "The critic's answer couldn't be read.");
+        match &read {
+            Some(critique) => self.reword(lane, critique.in_words()),
+            None => self.note(lane, "No critique", "The critic's answer couldn't be read."),
         }
         Ok(read)
     }
@@ -604,6 +616,7 @@ mod tests {
     fn critiques_are_read_however_they_are_dressed() {
         let c = read_critique("Here:\n```json\n{\"score\": \"72\", \"problems\": [{\"what\": \"The sum is wrong.\", \"fix\": \"Write 391.\"}, \"Too long.\", {\"fix\": \"x\"}]}\n```").unwrap();
         assert_eq!((c.score, c.problems.len()), (72, 2));
+        assert_eq!(c.in_words(), "72 of 100.\n- The sum is wrong. Write 391.\n- Too long.");
         assert_eq!(c.problems[1], Problem { what: "Too long.".into(), fix: String::new() });
         assert_eq!(read_critique("{\"score\": 140}").unwrap().score, 100);
         for bad in ["", "}{", "good", "{}", "{\"score\": \"high\"}"] {
